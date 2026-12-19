@@ -2,7 +2,7 @@
 
 The optional **intelligence layer** for [omi-selfhost-bridge](https://github.com/ziomik/omi-selfhost-bridge). The bridge receives and stores what your Omi wearable records; this project reads that data through the bridge's HTTP API and adds LLM-powered features on top, with **its own database** and **no code dependency** on the bridge.
 
-> **Status: early (v0.1).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, daily summaries, searchable memory, a knowledge graph, goals, an action-item approval queue and suggestions. "Ask" with citations and an optional HTTP API are included too (see [Roadmap](#roadmap)) and are **not implemented yet**. Nothing here has been run against a real Omi device. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
+> **Status: early (v0.1).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, daily summaries, searchable memory, a knowledge graph, goals, an action-item approval queue, suggestions, "ask" with citations and an optional HTTP API (see [Roadmap](#roadmap) for what is still open). The ideas come from the author's personal setup, which was used daily with a real Omi pendant (firmware 3.0.19) until the device failed (battery). This repository is a clean rewrite for public use: it is tested with the simulator, a fake bridge, a mock LLM and automated tests, and has **not** been run against real hardware or a real LLM provider; the author's pendant is out of service. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
 
 ## What exists today
 
@@ -149,7 +149,7 @@ docker run --rm --env-file .env -v alterego-data:/data -p 127.0.0.1:8800:8800 om
 docker run --rm --env-file .env -v alterego-data:/data omi-alterego omi-alterego nightly           # the nightly job
 ```
 
-The image runs as a non-root user and keeps its database in `/data`. The single-command setup of everything together (bridge, STT, this project, optional Ollama) is the job of [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack). The Dockerfile here is built and run by that stack's end-to-end test (simulator → bridge → omi-alterego, with a fake LLM); it has not been run with a real LLM provider or a real Omi device.
+The image runs as a non-root user and keeps its database in `/data`. The single-command setup of everything together (bridge, STT, this project, optional Ollama) is the job of [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack). The Dockerfile here is built and run by that stack's end-to-end test (simulator → bridge → omi-alterego, with a fake LLM); it has not been run with a real LLM provider, and the rewrite has not been repeated on real Omi hardware (the author's pendant is out of service).
 
 ## Privacy and security
 
