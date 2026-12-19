@@ -54,7 +54,7 @@ omi-alterego suggest                    # today's suggestions (LLM, once a day)
 omi-alterego suggestions                # list; "suggestions dismiss 2"
 omi-alterego tags --days 30   # the tag cloud
 omi-alterego summary --date 2026-03-01
-omi-alterego nightly          # sync + tag + extract + summarize; idempotent, safe to run from cron
+omi-alterego nightly          # sync + tag + extract + summarize (+ goals check); idempotent, safe to run from cron
 ```
 
 Everything is idempotent: running a command twice costs no extra LLM calls. Example cron line (daily at 23:30): `30 23 * * * cd /path/to/omi-alterego && .venv/bin/omi-alterego nightly`. The day boundary for summaries follows `ALTEREGO_TIMEZONE`.
