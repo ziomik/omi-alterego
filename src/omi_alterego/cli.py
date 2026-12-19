@@ -7,20 +7,23 @@ import asyncio
 import logging
 import sys
 
-from .config import ConfigError, Settings, get_settings, validate_settings
+from .config import ConfigError, Settings, get_settings, redact_url, validate_settings
 from .db import Database, utc_day
 from .llm import LLMClient, LLMError, build_provider
 
 
 def _describe(settings: Settings) -> list[str]:
-    lines = [f"database: {settings.database_path}", f"bridge:   {settings.bridge_url}"]
+    lines = [
+        f"database: {settings.database_path}",
+        f"bridge:   {redact_url(settings.bridge_url)}",
+    ]
     if not settings.llm_enabled:
         lines.append("llm:      disabled (ALTEREGO_LLM_PROVIDER=none)")
     else:
         where = "REMOTE (acknowledged)" if settings.llm_is_remote else "local"
         lines.append(
             f"llm:      {settings.llm_provider} / {settings.llm_model} at "
-            f"{settings.effective_base_url} [{where}]"
+            f"{redact_url(settings.effective_base_url)} [{where}]"
         )
         lines.append(f"budget:   {settings.max_llm_calls_per_day} calls/day")
     return lines

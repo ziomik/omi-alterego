@@ -63,3 +63,16 @@ def test_ping_failure_is_reported(monkeypatch, capsys, tmp_path):
     code, _, err = run(monkeypatch, capsys, tmp_path, "check", "--ping",
                        LLM_PROVIDER="ollama", LLM_MODEL="m")
     assert code == 1 and "HTTP 500" in err
+
+
+def test_check_redacts_credentials_in_urls(monkeypatch, capsys, tmp_path):
+    code, out, err = run(
+        monkeypatch, capsys, tmp_path, "check",
+        LLM_PROVIDER="openai", LLM_MODEL="m",
+        LLM_BASE_URL="http://user:PW-SECRET@127.0.0.1:11434/v1?token=Q-SECRET",
+        BRIDGE_URL="http://admin:B-SECRET@127.0.0.1:8000/?token=T-SECRET",
+    )
+    assert code == 0
+    for secret in ("PW-SECRET", "Q-SECRET", "B-SECRET", "T-SECRET"):
+        assert secret not in out + err
+    assert "127.0.0.1:11434/v1" in out
