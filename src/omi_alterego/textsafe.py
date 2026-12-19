@@ -7,6 +7,7 @@ that belongs in a stored summary or in what a terminal prints.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 
 
@@ -33,3 +34,19 @@ def strip_controls(text: str, *, keep_newlines: bool = False) -> str:
 def printable(text: object) -> str:
     """Single-line, escape-free rendering for terminal output."""
     return strip_controls(" ".join(str(text).split()))
+
+
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+_URL = re.compile(r"(https?://|www\.)\S+", re.IGNORECASE)
+_NUMBER = re.compile(r"\+?\d[\d\s().-]{5,}\d")
+
+
+def redact_pii(text: str) -> str:
+    """Replace e-mail addresses, links and long digit runs (phone/account numbers).
+
+    Applied to the owner's sentences before they go into a prompt, a stored quote or a
+    twin answer, so that contact data is not copied around or sent to a remote model.
+    """
+    text = _EMAIL.sub("[email]", text)
+    text = _URL.sub("[link]", text)
+    return _NUMBER.sub("[number]", text)

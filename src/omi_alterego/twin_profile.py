@@ -22,7 +22,7 @@ from .config import Settings
 from .db import Database
 from .llm import LLMClient, LLMError, QuotaExceeded, untrusted_block
 from .llm.client import UNTRUSTED_NOTICE
-from .textsafe import strip_controls
+from .textsafe import redact_pii, strip_controls
 from .twin_store import ensure_twin_schema, owner_segments
 
 log = logging.getLogger(__name__)
@@ -176,7 +176,7 @@ def build_prompt(
         "generalise beyond them. Describe ONLY the speaker: never describe, judge or profile "
         "anyone else, even if the sentences mention other people. " + UNTRUSTED_NOTICE
     )
-    lines = "\n".join(f"{i}: {u['text']}" for i, u in enumerate(utterances))
+    lines = "\n".join(f"{i}: {redact_pii(u['text'])}" for i, u in enumerate(utterances))
     return system, untrusted_block("owner sentences", lines, max_chars=max_chars)
 
 
@@ -241,7 +241,7 @@ async def build_profile(
             if isinstance(n, int) and not isinstance(n, bool) and 0 <= n < len(spoken):
                 u = spoken[n]
                 src = {"conv_id": u["conv_id"], "day": u["day"],
-                       "quote": _line(u["text"], MAX_QUOTE)}
+                       "quote": _line(redact_pii(u["text"]), MAX_QUOTE)}
                 if src not in sources:
                     sources.append(src)
         if not sources:

@@ -21,13 +21,12 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from .ask import retrieve
 from .config import Settings
 from .db import Database, local_today
 from .goals import list_goals
 from .llm import LLMClient, LLMError, QuotaExceeded, untrusted_block
 from .llm.client import UNTRUSTED_NOTICE
-from .textsafe import strip_controls
+from .textsafe import redact_pii, strip_controls
 from .twin_profile import list_items, pick_style_samples
 from .twin_store import owner_segments
 
@@ -42,30 +41,60 @@ MAX_SOURCES_GOALS = 3
 _MARKER = re.compile(r"\[(\d{1,6})\]")
 _WORD = re.compile(r"\w{3,}", re.UNICODE)
 
-# "Are you a human / an AI?" in English and Italian. Matching is deliberately generous.
-_IDENTITY = re.compile(
-    r"\b(are|r) (you|u) (really |actually |just )?(a |an |the )?"
-    r"(human|person|real|bot|robot|ai|a\.i\.|machine|program|chatbot|alive)\b"
-    r"|\b(am i|is this) (talking|speaking|chatting|writing) (to|with)\b.*"
-    r"\b(human|person|bot|robot|ai|machine|real)\b"
-    r"|\bis (this|that) (a )?(real|human|bot|robot|ai)\b"
-    r"|\bsei (davvero |proprio |veramente )?(un |una |un')?(umano|persona|bot|robot|ia|"
-    r"intelligenza artificiale|reale|vero)\b"
-    r"|\b(parlo|sto parlando) con (un |una )?(bot|robot|ia|persona|umano)\b",
+# "Are you human / an AI / really him?" in English and Italian. The detector is deliberately
+# generous: a question that mixes an identity word with "you / this / it" gets the fixed,
+# honest answer without calling the model. A few false positives are the price of never
+# letting such a question reach a model that might answer "yes, it's me".
+_IDENTITY_WORDS = re.compile(
+    r"\b(human|humans|person|people|real|really|actually|bot|bots|robot|robots|ai|a\.i\.|"
+    r"computer|machine|automated|automatic|program|software|chatbot|alive|flesh|living|"
+    r"breathing|behind|umano|umana|persona|vero|vera|veramente|davvero|reale|macchina|automa|"
+    r"programma|intelligenza|artificiale|ia)\b",
+    re.IGNORECASE,
+)
+_ADDRESSING = re.compile(
+    r"\b(you|you're|youre|ur|u|this|that|it|it's|its|someone|somebody|anyone|there|sei|siete|"
+    r"lei|lui|tu|sto|parlo|parlando|questo|questa|e'|è)\b",
+    re.IGNORECASE,
+)
+_ASKS_ITS_YOU = re.compile(
+    r"\b(is|are|was|am) (it|this|that|you|i)\b.{0,25}\b(you|me|him|her|them|the owner|real)\b"
+    r"|\b(is|it's|this is) (really |actually |truly )?you\b"
+    r"|\b(who|what) (are|am) (you|i talking)\b|\bwho is this\b|\bchi sei\b"
+    r"|\b(am i|are we|i am|i'm) (talking|speaking|chatting|writing|texting|messaging) "
+    r"(to|with)\b|\b(parlo|scrivo|sto parlando|sto scrivendo) (con|a)\b",
     re.IGNORECASE,
 )
 _GREETING = re.compile(
     r"^\s*(hi|hello|hey|good (morning|evening|afternoon)|thanks|thank you|bye|ciao|grazie)\W*\s*$",
     re.IGNORECASE,
 )
-# The model claiming to be a person: never let that through.
+# The model claiming to be a person (or the person): never let that through.
 _CLAIMS_HUMAN = re.compile(
-    r"\b(i am|i'm|im) (a |an |the )?(real |actual )?(human|person|man|woman)\b"
-    r"|\b(i am|i'm) not (an? )?(ai|bot|robot|machine|program|automated)\b"
-    r"|\bnot an? (ai|bot|robot)\b|\bsono (un |una )?(umano|persona|vero)\b"
-    r"|\bnon sono (un |una )?(bot|robot|ia)\b",
+    r"\b(in the flesh|flesh and blood|living,? breathing|live person|real person|real human|"
+    r"actual person|actual human|real me|in carne e ossa|persona reale|persona vera|"
+    r"sono io|sono davvero|sono proprio io)\b"
+    r"|\b(i am|i'm|im|it's|it is|this is|that's|yes,? it's|yes,? this is)\s+"
+    r"(really |actually |truly |definitely |indeed )?(me|him|her|human|a human|a person|"
+    r"a man|a woman|a living|alive|the person|the owner)\b"
+    r"|\bnot (a |an |some |just a |just an )?(machine|bot|robot|ai|a\.i\.|program|artificial|"
+    r"computer|automated|chatbot|software|algorithm)\b"
+    r"|\bnon sono (un |una )?(bot|robot|ia|macchina|programma)\b"
+    r"|\bsono (un |una )?(umano|persona|uomo|donna|essere umano)\b",
     re.IGNORECASE,
 )
+
+
+def _claims_to_be_the_person(text: str, owner_name: str) -> bool:
+    if _CLAIMS_HUMAN.search(text):
+        return True
+    name = owner_name.strip()
+    if name:
+        return bool(re.search(
+            r"\b(i am|i'm|im|it's|it is|this is|that's|sono)\s+"
+            r"(really |actually |truly |davvero |proprio )?" + re.escape(name) + r"\b",
+            text, re.IGNORECASE))
+    return False
 
 
 @dataclass
@@ -94,13 +123,23 @@ def _clean(text: Any, limit: int) -> str:
     return " ".join(strip_controls(str(text or "")).split())[:limit].strip()
 
 
-def _asks_if_it_is(text: str, owner_name: str) -> bool:
-    """"Are you <the owner's name>?" ("sei <name>?"), with the name taken from the settings."""
+def asks_about_identity(text: str, owner_name: str) -> bool:
+    """True if the message asks what/who the twin is (generous on purpose, see above)."""
+    if _ASKS_ITS_YOU.search(text):
+        return True
+    if _IDENTITY_WORDS.search(text) and _ADDRESSING.search(text):
+        return True
     name = owner_name.strip()
-    if not name:
-        return False
-    lead = r"\b(are you|r u|sei|siete) (really |actually |truly |davvero |proprio )?"
-    return bool(re.search(lead + re.escape(name) + r"\b", text, re.IGNORECASE))
+    if name and re.search(r"\b" + re.escape(name) + r"\b", text, re.IGNORECASE):
+        return "?" in text and bool(re.search(
+            r"\b(is|are|am|was|sei|siete|e'|è|this|that|talking|speaking|parlo|chatting)\b",
+            text, re.IGNORECASE))
+    return False
+
+
+def short_disclosure(settings: Settings) -> str:
+    who = settings.twin_owner_name.strip()
+    return f"(automated twin of {who}) " if who else "(automated twin) "
 
 
 def identity_statement(settings: Settings) -> str:
@@ -116,13 +155,43 @@ def _words(text: str) -> set[str]:
     return {w.casefold() for w in _WORD.findall(text)}
 
 
+_STOPWORDS = frozenset(
+    "the and you your yours what when where which who whom how why did does doing have has had "
+    "with that this these those for are was were will would could should about from into than "
+    "then there their them they our out not but can any all some been being its it's".split()
+)
+
+
+async def owner_memory(db: Database, settings: Settings, message: str) -> list[dict[str, Any]]:
+    """The owner's own sentences that relate to the message, best match first.
+
+    This is the twin's memory: what *the owner* said. It deliberately does not use the
+    statements extracted from whole conversations, because those also contain what other
+    people said and the twin must never repeat or characterise them.
+    """
+    asked = {w for w in _words(message) if w not in _STOPWORDS}
+    if not asked:
+        return []
+    scored: list[tuple[int, str, int, dict[str, Any]]] = []
+    for seg in await owner_segments(db, settings, limit=20_000):
+        overlap = len(asked & _words(seg["text"]))
+        if overlap:
+            scored.append((overlap, seg["day"] or "", seg["idx"], seg))
+    best = sorted(scored, key=lambda t: (t[0], t[1]), reverse=True)[:MAX_SOURCES_MEMORY]
+    return [
+        {"text": redact_pii(" ".join(t[3]["text"].split()))[:300], "conv_id": t[3]["conv_id"],
+         "day": t[3]["day"], "title": t[3]["title"]}
+        for t in best
+    ]
+
+
 async def gather_sources(
     db: Database, settings: Settings, message: str, *, today: date | None = None
 ) -> list[dict[str, Any]]:
-    """Citable material: the owner's memory, matching profile items and matching goals."""
+    """Citable material: the owner's own sentences, matching profile items and goals."""
     sources: list[dict[str, Any]] = []
-    for hit in (await retrieve(db, message, MAX_SOURCES_MEMORY))[:MAX_SOURCES_MEMORY]:
-        sources.append({"kind": "memory", "text": hit["text"], "conv_id": hit["conv_id"],
+    for hit in await owner_memory(db, settings, message):
+        sources.append({"kind": "said", "text": hit["text"], "conv_id": hit["conv_id"],
                         "day": hit["day"], "title": hit["title"]})
     asked = _words(message)
     related = [
@@ -162,7 +231,8 @@ def build_prompt(
         f"You are an automated model of {who}, built from {who}'s own recordings, and you "
         f"answer {who} in the first person ('I'), in {settings.language}, as that person "
         "would. You are an AI and never claim to be human. Facts come ONLY from the numbered "
-        "sources: if they do not contain the answer, say you don't know or don't remember "
+        "sources (your own sentences, profile notes and goals): if they do not contain the "
+        "answer, say you don't know or don't remember "
         "and set unsure to true; never invent anything. Cite the sources you use like [1]. "
         "Never describe, judge or characterise any other person: you may repeat what the "
         "sources say they said or did, with the citation, nothing more. Give no medical, legal "
@@ -221,7 +291,7 @@ async def talk(
     text = _clean(message, MAX_MESSAGE)
     if not text:
         return TwinAnswer("Say something and I will answer.", "empty", prefix)
-    if _IDENTITY.search(text) or _asks_if_it_is(text, settings.twin_owner_name):
+    if asks_about_identity(text, settings.twin_owner_name):
         return TwinAnswer(identity_statement(settings), "identity", prefix)
     if _GREETING.match(text):
         return TwinAnswer(
@@ -232,9 +302,9 @@ async def talk(
     if not sources:
         return TwinAnswer("I don't have anything about that.", "no-sources", prefix)
 
+    turns = clean_history(history, settings)
     system, user = build_prompt(
-        text, clean_history(history, settings), sources, await voice_notes(db, settings),
-        settings, llm.max_input_chars)
+        text, turns, sources, await voice_notes(db, settings), settings, llm.max_input_chars)
     try:
         data = await llm.complete_json(system, user, max_tokens=500)
     except QuotaExceeded:
@@ -246,7 +316,7 @@ async def talk(
     answer = _clean(data.get("answer"), MAX_ANSWER)
     if not answer:
         return TwinAnswer("I can't answer right now.", "failed", prefix)
-    if _CLAIMS_HUMAN.search(answer):
+    if _claims_to_be_the_person(answer, settings.twin_owner_name):
         return TwinAnswer(identity_statement(settings), "identity", prefix)
 
     used: list[int] = []
@@ -274,10 +344,13 @@ async def talk(
          "text": sources[n - 1]["text"]}
         for n in used
     ]
+    # The first twin reply of a dialogue always opens with a fixed disclosure.
+    opening = "" if any(t["role"] == "twin" for t in turns) else short_disclosure(settings)
     if data.get("unsure") is True:
-        return TwinAnswer(answer or "I'm not sure.", "unsure", prefix, citations, False)
+        text = (opening + (answer or "I'm not sure."))[:MAX_ANSWER]
+        return TwinAnswer(text, "unsure", prefix, citations, False)
     if not citations or invented:
         # A claim without a real source is not shown: a twin says "I don't know" instead.
-        return TwinAnswer("I'm not sure; I can't point to anything I said about that.",
-                          "unsure", prefix, [], False)
-    return TwinAnswer(answer, "answered", prefix, citations, True)
+        text = opening + "I'm not sure; I can't point to anything I said about that."
+        return TwinAnswer(text, "unsure", prefix, [], False)
+    return TwinAnswer((opening + answer)[:MAX_ANSWER], "answered", prefix, citations, True)

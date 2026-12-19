@@ -2,6 +2,7 @@
 
 ## 0.2.0 – 2026-12-19
 - Opt-in **twin** (off by default): per-speaker segment sync (`twin sync`, needs bridge 0.3.0), textual who-is-who labels (`twin speakers|label|label-all|status`, `/v1/twin/*`), owner-only selection of segments. No biometrics; Omi's `is_user` is ignored unless enabled.
+- Twin chat uses only the owner's own sentences, profile notes and goals as sources (never statements extracted from whole conversations); contact data is redacted; the first reply of a dialogue carries a fixed disclosure; identity questions and human-claims are detected much more broadly.
 - Talk to your twin (`twin ask|chat`, `POST /v1/twin/chat`): first person, answers only from numbered sources (memory, matching profile items, goals), "I don't know" instead of inventing, every answer marked (`generated_by: "twin"` + non-empty prefix), honest fixed answer to "are you human?", no connectors to anyone.
 - Twin profile (`twin profile build|show|add|edit|delete|clear`, `/v1/twin/profile`): built only from the owner's own labelled sentences, every item cites them, items about other named people are dropped; the owner can view, edit and delete everything; deleted items stay deleted.
 

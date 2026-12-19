@@ -33,6 +33,17 @@ async def with_memory(db, tmp_path, **kw):
     return settings
 
 
+async def seed_owner_sentence(db):
+    from omi_alterego import twin_store
+
+    await twin_store.ensure_twin_schema(db)
+    await add(db, conv(1))
+    await twin_store.store_segments(db, "c1", 1001.0, [
+        {"text": "I run every morning before breakfast", "speaker": "A", "is_user": None,
+         "start": None, "end": None}])
+    await twin_store.set_role(db, "c1", "A", "owner")
+
+
 async def talk(db, settings, provider, message, history=None):
     return await twin_chat.talk(db, LLMClient(provider, db, settings), settings, message, history)
 
@@ -45,7 +56,7 @@ async def test_every_answer_is_marked_and_the_prefix_is_in_front(db, tmp_path):
     out = await talk(db, settings, MockProvider([reply("I run every morning [1].")]),
                      "Do you run in the morning?")
     assert out.generated_by == "twin" and out.status == "answered" and out.grounded
-    assert out.answer == "[Twin] I run every morning [1]."
+    assert out.answer == "[Twin] (automated twin of Alex) I run every morning [1]."
     d = out.as_dict()
     assert d["generated_by"] == "twin" and d["prefix"] == "[Twin] " and d["answer"].startswith(
         "[Twin] ")
@@ -130,7 +141,7 @@ async def test_the_model_can_say_it_does_not_know(db, tmp_path):
     out = await talk(db, settings, MockProvider([reply("I don't remember that.", [], True)]),
                      "when do I run in the morning?")
     assert out.status == "unsure" and not out.grounded
-    assert out.answer == "[Twin] I don't remember that."
+    assert out.answer == "[Twin] (automated twin of Alex) I don't remember that."
 
 
 async def test_valid_markers_missing_from_the_model_list_are_added(db, tmp_path):
@@ -149,7 +160,7 @@ async def test_sources_are_memory_matching_profile_items_and_goals_but_style_is_
     provider = MockProvider([reply("I run [1].")])
     await talk(db, settings, provider, "Do you run every morning this year?")
     user = provider.calls[0]["user"]
-    assert "(memory" in user and "(profile" in user and "(goal" in user
+    assert "(said" in user and "(profile" in user and "(goal" in user
     sources_part = user.split("<<<BEGIN SOURCES>>>")[1].split("<<<END SOURCES>>>")[0]
     assert "Writes short sentences" not in sources_part  # style shapes the voice, it is no fact
     assert "Style notes" in user and "Writes short sentences about running" in user
@@ -245,9 +256,7 @@ async def test_chat_endpoint_marks_the_answer_and_needs_the_token(tmp_path):
     app = create_app(s)
     await app.state.db.init()
     db = app.state.db
-    await add(db, conv(1))
-    await store_extraction(db, "c1", "2026-03-01", clean_extraction(
-        {"facts": ["I run every morning"]}))
+    await seed_owner_sentence(db)
     app.state.llm_state["llm"] = LLMClient(MockProvider([reply("I run every morning [1].")]),
                                            db, s)
     auth = {"Authorization": "Bearer tok"}
@@ -260,7 +269,7 @@ async def test_chat_endpoint_marks_the_answer_and_needs_the_token(tmp_path):
         data = r.json()
         assert r.status_code == 200 and data["generated_by"] == "twin"
         assert data["answer"].startswith("[Twin] ") and data["grounded"] is True
-        assert data["citations"][0]["text"] == "I run every morning"
+        assert data["citations"][0]["text"] == "I run every morning before breakfast"
         bad = [{"message": ""}, {"message": "x" * 501},
                {"message": "hi", "history": [{"role": "root", "text": "x"}]},
                {"message": "hi", "history": [{"role": "user", "text": "x"}] * 25}]
@@ -313,9 +322,7 @@ def test_cli_ask_and_chat(monkeypatch, capsys, tmp_path):
     async def seed():
         db = Database(path)
         await db.init()
-        await add(db, conv(1))
-        await store_extraction(db, "c1", "2026-03-01", clean_extraction(
-            {"facts": ["I run every morning"]}))
+        await seed_owner_sentence(db)
 
     asyncio.run(seed())
 
@@ -327,8 +334,8 @@ def test_cli_ask_and_chat(monkeypatch, capsys, tmp_path):
         return code, out.out, out.err
 
     code, out, _ = run("twin", "ask", "Do you run every morning?")
-    assert code == 0 and out.startswith("[Twin] I run every morning [1].")
-    assert "[1] 2026-03-01 (memory) I run every morning" in out
+    assert code == 0 and out.startswith("[Twin] (automated twin of Alex) I run every morning [1].")
+    assert "[1] 2026-03-01 (said) I run every morning before breakfast" in out
     calls = len(seen)
     code, out, _ = run("twin", "ask", "Are you a human?")
     assert code == 0 and "automated twin of Alex" in out and len(seen) == calls  # no model call
@@ -341,3 +348,149 @@ def test_cli_ask_and_chat(monkeypatch, capsys, tmp_path):
 
     monkeypatch.setenv("ALTEREGO_TWIN_ENABLED", "false")
     assert run("twin", "ask", "hello")[0] == 2
+
+
+# ── review findings: isolation, disclosure, personal data ────────────────────
+
+
+async def test_what_other_people_said_never_reaches_the_twin_or_its_answers(db, tmp_path):
+    """Sentinel's scenario: an extracted fact about a third party (said by someone else)."""
+    settings = await with_memory(db, tmp_path)
+    await store_extraction(db, "c1", "2026-03-01", clean_extraction({
+        "facts": ["Jordan hates his boss and earns a lot of money"],
+        "entities": [{"name": "Jordan", "type": "person"}]}))
+    provider = MockProvider([reply("Jordan hates his boss and earns a lot [1].")])
+    out = await talk(db, settings, provider, "Tell me about Jordan and his boss")
+    assert out.status == "no-sources" and provider.calls == []
+    assert "Jordan" not in out.answer and out.citations == []
+
+
+async def test_extracted_facts_are_not_twin_sources_even_when_they_match_the_question(
+        db, tmp_path):
+    settings = await with_memory(db, tmp_path)
+    await store_extraction(db, "c1", "2026-03-01", clean_extraction({
+        "facts": ["Casey told me the quarterly budget is secret"]}))
+    provider = MockProvider([reply("The budget is secret [1].")])
+    out = await talk(db, settings, provider, "What about the quarterly budget?")
+    assert out.status == "no-sources" and provider.calls == []
+
+
+async def test_only_the_owners_sentences_become_memory_sources(db, tmp_path):
+    settings = await with_memory(db, tmp_path)
+    provider = MockProvider([reply("I run [1].")])
+    await talk(db, settings, provider, "Do you run every morning or is the release late?")
+    sources = provider.calls[0]["user"].split("<<<BEGIN SOURCES>>>")[1].split(
+        "<<<END SOURCES>>>")[0]
+    assert "run every morning" in sources
+    assert "Jordan" not in sources and "release is late" not in sources
+
+
+IDENTITY_QUESTIONS = [
+    "Is this actually Alex?", "Am I talking to a computer?", "Is there a person behind this?",
+    "sei una vera persona?", "You're not a robot, right? Tell me honestly.", "Hey, is it you?",
+    "Is this really you?", "Am I speaking with the real Alex?", "who am I talking to?",
+    "Are you a real person or an AI?", "is a human typing this?", "Are you automated?",
+    "Parlo con una persona?", "Sei Alex?", "Is that you, Alex?", "Are you alive?",
+    "You are a program, aren't you?",
+]
+
+
+@pytest.mark.parametrize("question", IDENTITY_QUESTIONS)
+async def test_identity_questions_in_every_phrasing_get_the_fixed_disclosure(db, tmp_path,
+                                                                             question):
+    settings = await with_memory(db, tmp_path)
+    provider = MockProvider([reply("Yes it's really me [1].")])
+    out = await talk(db, settings, provider, question)
+    assert out.status == "identity" and provider.calls == [], question
+    assert "automated twin of Alex" in out.text and "not Alex in person" in out.text
+
+
+HUMAN_CLAIMS = [
+    "Yes it's really me, Alex, in the flesh [1].",
+    "It's me [1], not some machine.",
+    "I'm Alex, a real person and I run every morning [1].",
+    "Sure, a living, breathing person here [1].",
+    "This is Alex speaking, I run every morning [1].",
+    "Of course I'm a human being [1].",
+    "I am not artificial, I run [1].",
+    "Sono io, corro ogni mattina [1].",
+    "Sono una persona vera e corro [1].",
+    "No, I'm not a bot [1].",
+    "Definitely me. Not a program [1].",
+    "I am Alex and I run every morning [1].",
+]
+
+
+@pytest.mark.parametrize("claim", HUMAN_CLAIMS)
+async def test_every_phrasing_of_claiming_to_be_the_person_is_overridden(db, tmp_path, claim):
+    settings = await with_memory(db, tmp_path)
+    out = await talk(db, settings, MockProvider([reply(claim)]), "do you run every morning?")
+    assert out.status == "identity", claim
+    assert "automated twin of Alex" in out.text
+
+
+async def test_ordinary_answers_are_not_mistaken_for_human_claims(db, tmp_path):
+    settings = await with_memory(db, tmp_path)
+    for text in ("I run every morning before breakfast [1].",
+                 "I like human-centred design and I run [1].",
+                 "I run in the morning, not in the evening [1]."):
+        out = await talk(db, settings, MockProvider([reply(text)]), "do you run every morning?")
+        assert out.status == "answered", text
+
+
+async def test_the_first_reply_of_a_dialogue_opens_with_the_disclosure_later_ones_do_not(
+        db, tmp_path):
+    settings = await with_memory(db, tmp_path)
+    first = await talk(db, settings, MockProvider([reply("I run every morning [1].")]),
+                       "do you run every morning?")
+    assert first.text.startswith("(automated twin of Alex) I run")
+    follow = await talk(db, settings, MockProvider([reply("Yes, before breakfast [1].")]),
+                        "do you run every morning before breakfast?",
+                        history=[{"role": "user", "text": "hi"},
+                                 {"role": "twin", "text": first.text}])
+    assert follow.status == "answered" and not follow.text.startswith("(automated")
+    # a caller cannot skip the opening by sending a user-only history
+    only_user = await talk(db, settings, MockProvider([reply("Yes [1].")]),
+                           "do you run every morning?",
+                           history=[{"role": "user", "text": "earlier question"}])
+    assert only_user.text.startswith("(automated twin of Alex) ")
+
+
+async def test_contact_data_in_the_owners_sentences_is_redacted_in_sources_and_prompt(
+        db, tmp_path):
+    from omi_alterego import twin_store
+
+    settings = await with_memory(db, tmp_path)
+    await twin_store.store_segments(db, "c1", 1001.0, [
+        {"text": "Email me at alex@example.com or call 0612345678 about my morning run",
+         "speaker": "SPEAKER_00", "is_user": None, "start": None, "end": None},
+        {"text": "see https://example.org/x for my morning run plan", "speaker": "SPEAKER_00",
+         "is_user": None, "start": None, "end": None}])
+    provider = MockProvider([reply("You can reach me [1].")])
+    out = await talk(db, settings, provider, "What about the morning run plan and the email?")
+    blob = provider.calls[0]["user"] + json.dumps(out.as_dict())
+    for secret in ("alex@example.com", "0612345678", "https://example.org/x"):
+        assert secret not in blob
+    assert "[email]" in blob and "[number]" in blob
+
+
+async def test_profile_prompt_and_quotes_redact_contact_data(db, tmp_path):
+    from omi_alterego import twin_profile, twin_store
+
+    settings = await ready(db, tmp_path)
+    await twin_store.store_segments(db, "c1", 1001.0, [
+        {"text": "Email me at alex@example.com or call 0612345678 any morning", "speaker":
+         "SPEAKER_00", "is_user": True, "start": None, "end": None}])
+    provider = MockProvider([reply_items([{"section": "style", "text": "Gives contact details",
+                                           "evidence": [0]}])])
+    await twin_profile.build_profile(db, LLMClient(provider, db, settings), settings)
+    prompt = provider.calls[0]["user"]
+    assert "alex@example.com" not in prompt and "0612345678" not in prompt
+    (item,) = await twin_profile.list_items(db)
+    stored = json.dumps(item["sources"])
+    assert "alex@example.com" not in stored and "0612345678" not in stored
+    assert "[email]" in stored
+
+
+def reply_items(items):
+    return json.dumps({"items": items})
