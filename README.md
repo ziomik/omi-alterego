@@ -81,6 +81,12 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 
 "Local" means a loopback address, an RFC 1918 / ULA private address, `localhost`, or a host name you list in `ALTEREGO_LOCAL_LLM_HOSTS`. Link-local addresses (such as the cloud metadata address 169.254.169.254) are never local. In docker compose, list the service name (`localhost,ollama`) only if it really resolves to your own container. A non-local endpoint must also use `https`.
 
+## Operations notes
+
+* **After restoring the bridge from a backup** (its `received_at` values may be lower than before), run `omi-alterego resync` and then `omi-alterego sync`: conversations whose version differs are refreshed, unchanged ones keep their tags and memory.
+* Do not run `sync` and `tag`/`extract` at the same time on the same database for best results; if you do, results computed from an outdated version of a conversation are discarded and redone on the next run.
+* A conversation whose enrichment fails repeatedly (`ALTEREGO_MAX_ENRICHMENT_ATTEMPTS`, default 3) is set aside so it cannot burn your daily budget; `omi-alterego tag --retry-failed` tries again.
+
 ## Privacy and security
 
 * **A full local copy of your transcripts is kept.** `omi-alterego sync` mirrors every conversation, including the complete transcript text, into this project's own SQLite file (`ALTEREGO_DATABASE_PATH`). That file is **not encrypted**. It is created readable by its owner only (directory `0700`, file `0600`), but you should still protect it with disk encryption and backups you control. The bridge's own database has the same sensitivity.

@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS ae_conversations (
     day              TEXT,            -- local calendar day (ALTEREGO_TIMEZONE)
     source_received  REAL NOT NULL,   -- the bridge's received_at (sync cursor)
     synced_at        REAL NOT NULL,
-    tagged           INTEGER NOT NULL DEFAULT 0
+    tagged           INTEGER NOT NULL DEFAULT 0,
+    tag_attempts     INTEGER NOT NULL DEFAULT 0   -- failed tagging tries (quarantine)
 );
 CREATE INDEX IF NOT EXISTS idx_ae_conv_day ON ae_conversations(day);
 CREATE INDEX IF NOT EXISTS idx_ae_conv_untagged ON ae_conversations(tagged);
@@ -158,7 +159,9 @@ class Database:
                 "SELECT source_received FROM ae_conversations WHERE id = ?", (conv["id"],)
             )
             existing = await cur.fetchone()
-            if existing is not None and existing[0] >= conv["received_at"]:
+            # "Unchanged" means the very same version. A *lower* received_at (the bridge was
+            # restored from a backup) is treated as a change too, never silently ignored.
+            if existing is not None and existing[0] == conv["received_at"]:
                 return False
             await db.execute(
                 """INSERT INTO ae_conversations
@@ -171,7 +174,7 @@ class Database:
                      finished_at=excluded.finished_at, transcript_text=excluded.transcript_text,
                      source=excluded.source, day=excluded.day,
                      source_received=excluded.source_received, synced_at=excluded.synced_at,
-                     tagged=0""",
+                     tagged=0, tag_attempts=0""",
                 (conv["id"], conv["uid"], conv["title"], conv["overview"], conv["category"],
                  conv["started_at"], conv["finished_at"], conv["transcript_text"],
                  conv["source"], day, conv["received_at"], time.time()),
@@ -180,24 +183,66 @@ class Database:
             await db.commit()
         return True
 
-    async def untagged_conversations(self, limit: int) -> list[dict[str, Any]]:
+    async def untagged_conversations(
+        self, limit: int, *, max_attempts: int = 3
+    ) -> list[dict[str, Any]]:
+        """Conversations still to tag. Ones that failed ``max_attempts`` times are skipped."""
         async with self.connect() as db:
             cur = await db.execute(
-                "SELECT id, title, overview, transcript_text FROM ae_conversations "
-                "WHERE tagged = 0 ORDER BY source_received LIMIT ?",
-                (limit,),
+                "SELECT id, title, overview, transcript_text, source_received "
+                "FROM ae_conversations WHERE tagged = 0 AND tag_attempts < ? "
+                "ORDER BY source_received LIMIT ?",
+                (max_attempts, limit),
             )
             return [dict(r) for r in await cur.fetchall()]
 
-    async def set_tags(self, conv_id: str, tags: list[str]) -> None:
+    async def set_tags(
+        self, conv_id: str, tags: list[str], *, version: float | None = None
+    ) -> bool:
+        """Store tags. With ``version`` (the ``source_received`` the tags were computed
+        from) nothing is written if the conversation changed meanwhile; returns whether
+        the tags were stored."""
         async with self.connect() as db:
+            cur = await db.execute(
+                "UPDATE ae_conversations SET tagged = 1 WHERE id = ? "
+                "AND (? IS NULL OR source_received = ?)",
+                (conv_id, version, version),
+            )
+            if cur.rowcount != 1:
+                await db.rollback()
+                return False
             await db.execute("DELETE FROM ae_tags WHERE conv_id = ?", (conv_id,))
             await db.executemany(
                 "INSERT OR IGNORE INTO ae_tags (conv_id, tag) VALUES (?, ?)",
                 [(conv_id, t) for t in tags],
             )
-            await db.execute("UPDATE ae_conversations SET tagged = 1 WHERE id = ?", (conv_id,))
             await db.commit()
+            return True
+
+    async def record_tag_failure(self, conv_id: str, version: float) -> None:
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE ae_conversations SET tag_attempts = tag_attempts + 1 "
+                "WHERE id = ? AND source_received = ?",
+                (conv_id, version),
+            )
+            await db.commit()
+
+    async def reset_tag_failures(self) -> int:
+        async with self.connect() as db:
+            cur = await db.execute(
+                "UPDATE ae_conversations SET tag_attempts = 0 WHERE tagged = 0 AND tag_attempts > 0"
+            )
+            await db.commit()
+            return cur.rowcount
+
+    async def quarantined_tag_count(self, max_attempts: int = 3) -> int:
+        async with self.connect() as db:
+            cur = await db.execute(
+                "SELECT COUNT(*) FROM ae_conversations WHERE tagged = 0 AND tag_attempts >= ?",
+                (max_attempts,),
+            )
+            return int((await cur.fetchone())[0])
 
     async def tag_counts(self, since_day: str | None) -> list[tuple[str, int]]:
         sql = (

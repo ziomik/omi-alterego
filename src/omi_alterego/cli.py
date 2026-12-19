@@ -21,7 +21,7 @@ from .config import (
 from .db import Database, utc_day
 from .llm import LLMClient, LLMError, build_provider
 from .summaries import summarize_day
-from .sync import sync_from_bridge
+from .sync import CURSOR_KEY, sync_from_bridge
 from .tags import tag_cloud, tag_pending
 from .textsafe import printable, strip_controls
 
@@ -109,10 +109,28 @@ async def _sync(settings: Settings) -> int:
     return 0
 
 
-async def _tag(settings: Settings) -> int:
+async def _resync(settings: Settings) -> int:
+    validate_common(settings)
+    db = Database(settings.database_path)
+    await db.init()
+    await db.set_meta(CURSOR_KEY, "")
+    print("resync: sync position cleared; the next `sync` re-reads everything from the bridge "
+          "(unchanged conversations keep their tags and memory)")
+    return 0
+
+
+async def _tag(settings: Settings, retry_failed: bool = False) -> int:
     async def action(db: Database, llm: LLMClient) -> int:
+        if retry_failed:
+            print(f"tag: {await db.reset_tag_failures()} conversation(s) queued for retry")
         out = await tag_pending(db, llm, settings)
         print(f"tag: {out['tagged']} tagged, {out['failed']} failed")
+        if out["quarantined"]:
+            print(
+                f"tag: {out['quarantined']} conversation(s) set aside after repeated failures "
+                "(run `omi-alterego tag --retry-failed` to try again)",
+                file=sys.stderr,
+            )
         if out["stopped"]:
             print(f"tag: stopped early: {out['stopped']}", file=sys.stderr)
         return 0 if not out["stopped"] else 1
@@ -171,7 +189,10 @@ def main(argv: list[str] | None = None) -> int:
         "--ping", action="store_true", help="make one tiny LLM call (counts toward the budget)"
     )
     sub.add_parser("sync", help="read new/changed conversations from the bridge")
-    sub.add_parser("tag", help="tag conversations that have no tags yet (uses the LLM)")
+    p = sub.add_parser("tag", help="tag conversations that have no tags yet (uses the LLM)")
+    p.add_argument("--retry-failed", action="store_true",
+                   help="also retry conversations set aside after repeated failures")
+    sub.add_parser("resync", help="forget the sync position (use after restoring the bridge)")
     p = sub.add_parser("summarize", help="write daily summaries (default: yesterday and today)")
     p.add_argument("--date", help="local day, YYYY-MM-DD")
     p.add_argument("--force", action="store_true", help="regenerate even if nothing changed")
@@ -193,7 +214,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "sync":
             return asyncio.run(_sync(settings))
         if args.command == "tag":
-            return asyncio.run(_tag(settings))
+            return asyncio.run(_tag(settings, args.retry_failed))
+        if args.command == "resync":
+            return asyncio.run(_resync(settings))
         if args.command == "summarize":
             return asyncio.run(_summarize(settings, args.date, args.force))
         if args.command == "tags":

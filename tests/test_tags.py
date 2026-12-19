@@ -50,7 +50,7 @@ async def test_tag_pending_stores_validated_tags(db, settings):
     await add(db, conv(1), conv(2))
     provider = MockProvider(['{"tags": ["Budget", "house"]}', '{"tags": ["gym"]}'])
     out = await tag_pending(db, LLMClient(provider, db, settings), settings)
-    assert out == {"tagged": 2, "failed": 0, "stopped": ""}
+    assert out == {"tagged": 2, "failed": 0, "stopped": "", "quarantined": 0}
     assert dict(await db.tag_counts(None)) == {"budget": 1, "house": 1, "gym": 1}
     assert await db.untagged_conversations(10) == []
     assert all(c["json_mode"] for c in provider.calls)

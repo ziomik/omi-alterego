@@ -190,3 +190,104 @@ async def test_transcripts_are_requested_in_one_call_not_per_conversation(db, tm
     assert len(listing) == 1
     assert listing[0].url.params["include"] == "transcript,received_at"
     assert not any(r.url.path.startswith("/api/conversations/") for r in bridge.requests)
+
+
+# ── review findings (T2) ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), -1.0, 1e999])
+def test_non_finite_or_negative_received_at_is_a_bridge_error_not_a_crash(bad):
+    with pytest.raises(BridgeError, match="received_at"):
+        normalize_conversation({"id": "a", "received_at": bad})
+
+
+async def test_nonconformant_infinite_row_gives_a_clean_error_via_http(db, tmp_path):
+    settings = cfg(tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"api_version": 1})
+        return httpx.Response(200, content=b'[{"id": "x", "received_at": Infinity}]',
+                              headers={"content-type": "application/json"})
+
+    c = BridgeClient(settings, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    with pytest.raises(BridgeError, match="received_at"):
+        await sync_from_bridge(c, db, settings)
+
+
+async def test_conversation_set_aside_after_repeated_failures_and_retried_on_request(db, tmp_path):
+    from omi_alterego.llm import LLMClient
+    from omi_alterego.llm.providers import MockProvider
+    from omi_alterego.tags import tag_pending
+
+    settings = cfg(tmp_path, max_enrichment_attempts=2)
+    await db.upsert_conversation(normalize_conversation(
+        {"id": "bad", "received_at": 1.0, "title": "t"}), "2026-03-01")
+    provider = MockProvider(["not json"])
+    llm = LLMClient(provider, db, settings)
+    for _ in range(4):
+        out = await tag_pending(db, llm, settings)
+    assert len(provider.calls) == 2  # stopped trying after two failures
+    assert out["quarantined"] == 1
+    assert await db.reset_tag_failures() == 1
+    await tag_pending(db, llm, settings)
+    assert len(provider.calls) == 3  # retried on request
+
+
+async def test_tags_computed_for_an_older_version_are_discarded(db, tmp_path):
+    """sync rewrites the conversation while the LLM call is in flight (review BASSO-3)."""
+    from omi_alterego.llm import LLMClient
+    from omi_alterego.llm.providers import MockProvider
+    from omi_alterego.tags import tag_pending
+
+    settings = cfg(tmp_path)
+    await db.upsert_conversation(normalize_conversation(
+        {"id": "c", "received_at": 1.0, "title": "old"}), "2026-03-01")
+
+    class Racy(MockProvider):
+        async def complete(self, system, user, **kw):
+            # the sync lands while we wait for the model
+            await db.upsert_conversation(normalize_conversation(
+                {"id": "c", "received_at": 2.0, "title": "NEW"}), "2026-03-01")
+            return await super().complete(system, user, **kw)
+
+    out = await tag_pending(db, LLMClient(Racy(['{"tags": ["stale"]}']), db, settings), settings)
+    assert out["tagged"] == 0
+    assert await db.tag_counts(None) == []  # stale tags not stored
+    pending = await db.untagged_conversations(10)
+    assert [(c["id"], c["source_received"]) for c in pending] == [("c", 2.0)]  # redone next run
+
+
+async def test_a_bridge_restored_from_backup_is_not_silently_ignored(db, tmp_path):
+    await db.upsert_conversation(normalize_conversation(
+        {"id": "c", "received_at": 500.0, "title": "before restore"}), "2026-03-01")
+    # after a restore the same conversation has an OLDER received_at
+    changed = await db.upsert_conversation(normalize_conversation(
+        {"id": "c", "received_at": 100.0, "title": "after restore"}), "2026-03-01")
+    assert changed is True
+    same = await db.upsert_conversation(normalize_conversation(
+        {"id": "c", "received_at": 100.0, "title": "after restore"}), "2026-03-01")
+    assert same is False
+
+
+def test_resync_clears_the_cursor_and_keeps_the_mirror(monkeypatch, capsys, tmp_path):
+    import asyncio
+
+    from omi_alterego import cli
+    from omi_alterego.db import Database
+
+    monkeypatch.setenv("ALTEREGO_DATABASE_PATH", str(tmp_path / "r.db"))
+
+    async def seed():
+        d = Database(str(tmp_path / "r.db"))
+        await d.init()
+        await d.set_meta("bridge_cursor", "123.5")
+        await d.upsert_conversation(normalize_conversation({"id": "c", "received_at": 1.0}), None)
+        return d
+
+    cli.get_settings.cache_clear()
+    database = asyncio.run(seed())
+    assert cli.main(["resync"]) == 0
+    cli.get_settings.cache_clear()
+    assert asyncio.run(database.get_meta("bridge_cursor")) == ""
+    assert len(asyncio.run(database.untagged_conversations(10))) == 1  # mirror kept

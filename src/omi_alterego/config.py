@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     timezone: str = "UTC"
     sync_page_size: int = 100
     max_tags_per_conversation: int = 4
+    # After this many failed LLM attempts a conversation is set aside until you ask to retry.
+    max_enrichment_attempts: int = 3
 
     log_level: str = "INFO"
 
@@ -180,6 +182,8 @@ def validate_common(settings: Settings) -> None:
     base = settings.bridge_url
     if urlsplit(base).scheme not in ("http", "https") or not urlsplit(base).hostname:
         raise ConfigError("ALTEREGO_BRIDGE_URL must be an http(s) URL.")
+    if settings.max_enrichment_attempts < 1:
+        raise ConfigError("ALTEREGO_MAX_ENRICHMENT_ATTEMPTS must be >= 1.")
     if not 1 <= settings.sync_page_size <= 500:
         raise ConfigError("ALTEREGO_SYNC_PAGE_SIZE must be between 1 and 500.")
 

@@ -45,10 +45,17 @@ def build_prompt(conv: dict, settings: Settings, max_chars: int) -> tuple[str, s
 
 
 async def tag_pending(db: Database, llm: LLMClient, settings: Settings, *, limit: int = 50) -> dict:
-    """Tag conversations that have no tags yet. Stops cleanly when the budget runs out."""
+    """Tag conversations that have no tags yet. Stops cleanly when the budget runs out.
+
+    A conversation that fails ``max_enrichment_attempts`` times is set aside (see
+    ``omi-alterego tag --retry-failed``) so one bad row cannot eat the daily budget forever.
+    """
     done = skipped = 0
     stopped = ""
-    for conv in await db.untagged_conversations(limit):
+    pending = await db.untagged_conversations(
+        limit, max_attempts=settings.max_enrichment_attempts
+    )
+    for conv in pending:
         system, user = build_prompt(conv, settings, llm.max_input_chars)
         try:
             data = await llm.complete_json(system, user, max_tokens=200)
@@ -57,13 +64,20 @@ async def tag_pending(db: Database, llm: LLMClient, settings: Settings, *, limit
             break
         except LLMError as exc:
             log.warning("tagging %s failed: %s", conv["id"], exc)
+            await db.record_tag_failure(conv["id"], conv["source_received"])
             skipped += 1
             continue
         # An empty list is a valid answer ("nothing to tag"): mark it done, don't retry forever.
         tags = clean_tags(data.get("tags"), settings.max_tags_per_conversation)
-        await db.set_tags(conv["id"], tags)
-        done += 1
-    return {"tagged": done, "failed": skipped, "stopped": stopped}
+        # Only stored if the conversation was not rewritten by a sync while we waited.
+        if await db.set_tags(conv["id"], tags, version=conv["source_received"]):
+            done += 1
+    return {
+        "tagged": done,
+        "failed": skipped,
+        "stopped": stopped,
+        "quarantined": await db.quarantined_tag_count(settings.max_enrichment_attempts),
+    }
 
 
 async def tag_cloud(

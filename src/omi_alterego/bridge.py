@@ -7,6 +7,7 @@ project supports the versions in :data:`SUPPORTED_API_VERSIONS`; see
 
 from __future__ import annotations
 
+import math
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -38,8 +39,13 @@ def normalize_conversation(row: dict[str, Any]) -> dict[str, Any]:
     if not conv_id:
         raise BridgeError("The bridge returned a conversation without an id")
     received = row.get("received_at")
-    if isinstance(received, bool) or not isinstance(received, (int, float)):
-        raise BridgeError("The bridge returned a conversation without a numeric received_at")
+    if (
+        isinstance(received, bool)
+        or not isinstance(received, (int, float))
+        or not math.isfinite(received)
+        or received < 0
+    ):
+        raise BridgeError("The bridge returned a conversation without a valid received_at")
     return {
         "id": conv_id,
         "uid": _text(row.get("uid"), 200) or None,
