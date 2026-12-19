@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 import httpx
+from pydantic import SecretStr
 
 from .base import LLMError, LLMResponse
 
@@ -17,18 +18,10 @@ ANTHROPIC_VERSION = "2023-06-01"
 
 
 def _error_from_response(provider: str, resp: httpx.Response) -> LLMError:
-    # Only the status code and a short, key-free hint; never headers.
-    hint = ""
-    try:
-        err = resp.json().get("error")
-        if isinstance(err, dict):
-            hint = str(err.get("type") or err.get("code") or "")
-        elif isinstance(err, str):
-            hint = err
-    except (ValueError, AttributeError):
-        pass
-    suffix = f" ({hint[:80]})" if hint else ""
-    return LLMError(f"{provider} returned HTTP {resp.status_code}{suffix}")
+    # Status code only. Nothing from the server's reply (headers, body, error
+    # fields) is copied into the message: a misbehaving or hostile endpoint
+    # could echo the credentials back.
+    return LLMError(f"{provider} returned HTTP {resp.status_code}")
 
 
 class _HttpProvider:
@@ -39,13 +32,14 @@ class _HttpProvider:
         *,
         model: str,
         base_url: str,
-        api_key: str = "",
+        api_key: str | SecretStr = "",
         timeout: float = 120.0,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.model = model
         self.base_url = base_url.rstrip("/")
-        self._api_key = api_key
+        # Kept as SecretStr until the moment it goes into a header.
+        self._api_key = api_key if isinstance(api_key, SecretStr) else SecretStr(api_key)
         self._http = client or httpx.AsyncClient(timeout=timeout)
 
     async def aclose(self) -> None:
@@ -73,7 +67,7 @@ class AnthropicProvider(_HttpProvider):
         self, system: str, user: str, *, max_tokens: int, json_mode: bool = False
     ) -> LLMResponse:
         headers = {
-            "x-api-key": self._api_key,
+            "x-api-key": self._api_key.get_secret_value(),
             "anthropic-version": ANTHROPIC_VERSION,
             "content-type": "application/json",
         }
@@ -104,8 +98,9 @@ class OpenAICompatProvider(_HttpProvider):
         self, system: str, user: str, *, max_tokens: int, json_mode: bool = False
     ) -> LLMResponse:
         headers = {"content-type": "application/json"}
-        if self._api_key:
-            headers["authorization"] = f"Bearer {self._api_key}"
+        key = self._api_key.get_secret_value()
+        if key:
+            headers["authorization"] = f"Bearer {key}"
         body: dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens,

@@ -25,11 +25,10 @@ from .providers import AnthropicProvider, OllamaProvider, OpenAICompatProvider
 def build_provider(settings: Settings) -> LLMProvider:
     """Create the configured provider. Raises ``ConfigError`` for unsafe/incomplete config."""
     validate_settings(settings)
-    key = settings.llm_api_key.get_secret_value()
     kwargs: dict[str, Any] = {
         "model": settings.llm_model,
         "base_url": settings.effective_base_url,
-        "api_key": key,
+        "api_key": settings.llm_api_key,
         "timeout": settings.llm_timeout_seconds,
     }
     if settings.llm_provider == "anthropic":

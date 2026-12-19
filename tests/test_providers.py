@@ -72,17 +72,33 @@ async def test_local_server_gets_no_authorization_header():
     assert seen["auth"] is None
 
 
-@pytest.mark.parametrize("status", [401, 429, 500])
-async def test_http_errors_never_leak_the_key(status):
-    def handler(request: httpx.Request) -> httpx.Response:
-        # A hostile/buggy server that echoes the credentials back.
-        return httpx.Response(status, json={"error": {"type": "boom", "message": KEY}},
-                              headers={"x-echo": KEY})
+HOSTILE_BODIES = [
+    {"error": {"type": KEY, "message": KEY}},
+    {"error": {"code": KEY}},
+    {"error": KEY},
+    {"message": KEY, "detail": KEY},
+    {"error": {"type": "invalid_request_error", "message": f"bad key {KEY}"}},
+]
 
-    p = AnthropicProvider(model="m", base_url="https://x", api_key=KEY, client=client_for(handler))
+
+@pytest.mark.parametrize("body", HOSTILE_BODIES)
+@pytest.mark.parametrize("status", [401, 429, 500])
+@pytest.mark.parametrize("cls", [AnthropicProvider, OpenAICompatProvider])
+async def test_http_errors_never_echo_anything_from_the_server(cls, status, body):
+    def handler(request: httpx.Request) -> httpx.Response:
+        # A hostile/buggy server that echoes the credentials back everywhere.
+        return httpx.Response(status, json=body, headers={"x-echo": KEY})
+
+    p = cls(model="m", base_url="https://x", api_key=KEY, client=client_for(handler))
     with pytest.raises(LLMError) as exc:
         await p.complete("s", "u", max_tokens=5)
-    assert str(status) in str(exc.value) and KEY not in str(exc.value)
+    assert str(exc.value) == f"{p.name} returned HTTP {status}"
+    assert KEY not in repr(exc.value)
+
+
+def test_provider_keeps_the_key_secret():
+    p = OpenAICompatProvider(model="m", base_url="https://x", api_key=KEY)
+    assert KEY not in repr(p) and KEY not in str(vars(p))
 
 
 async def test_timeout_and_transport_errors_are_wrapped():
