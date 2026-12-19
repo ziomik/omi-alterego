@@ -333,7 +333,9 @@ def create_app(settings: Settings | None = None, *, llm: LLMClient | None = None
         validate_twin(settings)
         from .twin_api import build_twin_router
 
-        router.include_router(build_twin_router(db, settings, require_auth))
+        router.include_router(
+            build_twin_router(db, settings, require_auth, get_llm=lambda: state["llm"])
+        )
     app.include_router(router)
     return app
 

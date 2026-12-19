@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from . import goals as goals_mod
 from . import suggestions as sugg_mod
 from . import tasks as tasks_mod
-from . import twin_store
+from . import twin_profile, twin_store
 from .ask import ask as ask_question
 from .bridge import BridgeClient, BridgeError
 from .config import (
@@ -294,6 +294,49 @@ async def _twin_labels(settings: Settings, args) -> int:
     return 0
 
 
+async def _twin_profile(settings: Settings, args) -> int:
+    _twin_gate(settings)
+    cmd = args.profile_command
+    if cmd == "build":
+        async def action(db: Database, llm: LLMClient) -> int:
+            out = await twin_profile.build_profile(db, llm, settings, force=args.force)
+            print(f"profile build: {out['status']}, {out['items']} item(s) written")
+            return 0 if out["status"] in ("built", "unchanged", "no-owner-segments") else 1
+
+        return await _with_llm(settings, action)
+    db = await _db(settings)
+    try:
+        if cmd == "show":
+            items = await twin_profile.list_items(db, args.section)
+            for it in items:
+                head = f"{it['id']:4d}  {it['section']:<8} [{it['origin']}]"
+                print(f"{head}  {printable(it['text'])}")
+                for src in it["sources"][:2]:
+                    print(f"        from {src['day'] or '?'}: \"{printable(src['quote'])}\"")
+            if not items:
+                print("The profile is empty.", file=sys.stderr)
+            return 0
+        if cmd == "add":
+            print(f"item {await twin_profile.add_item(db, args.section, args.text)} added")
+            return 0
+        if cmd == "edit":
+            ok = await twin_profile.edit_item(db, args.id, args.text)
+        elif cmd == "delete":
+            ok = await twin_profile.delete_item(db, args.id)
+        else:  # clear
+            if not args.yes:
+                print("This deletes the whole profile. Re-run with --yes to confirm.",
+                      file=sys.stderr)
+                return 2
+            print(f"deleted {await twin_profile.clear_profile(db)} item(s)")
+            return 0
+    except twin_profile.ProfileError as exc:
+        print(f"profile: {exc}", file=sys.stderr)
+        return 2
+    print(f"profile {cmd}: {'ok' if ok else 'unknown id'}")
+    return 0 if ok else 1
+
+
 async def _db(settings: Settings) -> Database:
     validate_common(settings)
     db = Database(settings.database_path)
@@ -529,6 +572,22 @@ def main(argv: list[str] | None = None) -> int:
     p = tws.add_parser("label-all", help="label a speaker name wherever it has no label yet")
     p.add_argument("speaker")
     p.add_argument("role", choices=["owner", "other"])
+    pf = tws.add_parser("profile", help="what the twin knows about you: view, edit, delete")
+    pfs = pf.add_subparsers(dest="profile_command", required=True)
+    p = pfs.add_parser("show", help="list profile items with their evidence")
+    p.add_argument("--section", choices=twin_profile.SECTIONS)
+    p = pfs.add_parser("build", help="(re)build the model-written items from your own words (LLM)")
+    p.add_argument("--force", action="store_true")
+    p = pfs.add_parser("add", help="write an item yourself (never overwritten by a rebuild)")
+    p.add_argument("section", choices=twin_profile.SECTIONS)
+    p.add_argument("text")
+    p = pfs.add_parser("edit", help="change an item (it then counts as yours)")
+    p.add_argument("id", type=int)
+    p.add_argument("text")
+    p = pfs.add_parser("delete", help="delete an item (a deleted model item stays deleted)")
+    p.add_argument("id", type=int)
+    p = pfs.add_parser("clear", help="delete the whole profile")
+    p.add_argument("--yes", action="store_true")
     sub.add_parser("nightly", help="sync, tag, extract, summarize (cron-friendly, idempotent)")
     args = parser.parse_args(argv)
 
@@ -569,6 +628,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "twin":
             if args.twin_command == "sync":
                 return asyncio.run(_twin_sync(settings))
+            if args.twin_command == "profile":
+                return asyncio.run(_twin_profile(settings, args))
             return asyncio.run(_twin_labels(settings, args))
         if args.command == "summarize":
             return asyncio.run(_summarize(settings, args.date, args.force))

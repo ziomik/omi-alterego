@@ -37,6 +37,23 @@ CREATE TABLE IF NOT EXISTS ae_speaker_roles (
     role     TEXT NOT NULL CHECK (role IN ('owner', 'other')),
     PRIMARY KEY (conv_id, speaker)
 );
+
+-- The profile of the owner: short statements, each with the owner's own words as evidence.
+CREATE TABLE IF NOT EXISTS ae_twin_profile (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    section    TEXT NOT NULL CHECK (section IN ('style','topics','opinions','facts','habits')),
+    text       TEXT NOT NULL,
+    origin     TEXT NOT NULL CHECK (origin IN ('model','user')),
+    sources    TEXT NOT NULL DEFAULT '[]',   -- JSON: [{conv_id, day, quote}]
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+-- Items the owner deleted: a rebuild must not bring them back.
+CREATE TABLE IF NOT EXISTS ae_twin_rejected (
+    section  TEXT NOT NULL,
+    text_key TEXT NOT NULL,
+    PRIMARY KEY (section, text_key)
+);
 """
 
 SEGMENT_CURSOR_KEY = "bridge_cursor_segments"

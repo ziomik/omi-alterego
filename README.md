@@ -99,7 +99,15 @@ What the twin is built from, step by step (the example user is the fictional "Al
    omi-alterego twin status
    ```
    Omi's own `is_user` flag is **ignored** unless you set `ALTEREGO_TWIN_TRUST_IS_USER=true`; your explicit labels always win. Speakers you label `other`, and every unlabelled speaker, never contribute to anything the twin learns.
-3. Profile and chat come in the following steps of this README as they land.
+3. **Your profile.** `omi-alterego twin profile build` asks the model to describe *you* (how you write, what you talk about, opinions and facts you stated, habits) from **your labelled sentences only**: other speakers' words are never sent for this. Each item must cite your own words as evidence, and items that mention named other people are dropped, so the profile is never a profile of anyone else (this last filter is a heuristic: review the result). You can see, add, edit and delete everything:
+   ```bash
+   omi-alterego twin profile show
+   omi-alterego twin profile add habits "I run every morning"
+   omi-alterego twin profile edit 3 "I run at dawn"      # an edited item counts as yours and is never overwritten
+   omi-alterego twin profile delete 5                      # a deleted item does not come back on rebuild
+   omi-alterego twin profile clear --yes                   # delete everything
+   ```
+4. Chat comes in the following steps of this README as they land.
 
 Settings (all optional):
 

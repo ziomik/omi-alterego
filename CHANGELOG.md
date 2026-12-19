@@ -2,6 +2,7 @@
 
 ## 0.2.0 – unreleased
 - Opt-in **twin** (off by default): per-speaker segment sync (`twin sync`, needs bridge 0.3.0), textual who-is-who labels (`twin speakers|label|label-all|status`, `/v1/twin/*`), owner-only selection of segments. No biometrics; Omi's `is_user` is ignored unless enabled.
+- Twin profile (`twin profile build|show|add|edit|delete|clear`, `/v1/twin/profile`): built only from the owner's own labelled sentences, every item cites them, items about other named people are dropped; the owner can view, edit and delete everything; deleted items stay deleted.
 
 ## 0.1.0 – 2026-12-19
 - Configuration from `ALTEREGO_*` environment variables, validated at startup (fail closed).
