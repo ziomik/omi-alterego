@@ -210,3 +210,92 @@ async def test_body_limit_passes_small_requests_and_ignores_non_http():
 
 def test_unused_imports_guard():
     assert json.dumps({}) == "{}"
+
+
+# ── review findings (T5) ─────────────────────────────────────────────────────
+
+
+def insecure_settings(tmp_path, **kw) -> Settings:
+    return Settings(_env_file=None, database_path=str(tmp_path / "ins.db"),
+                    allow_insecure_no_api_token=True, **kw)
+
+
+def test_insecure_mode_is_refused_on_a_non_loopback_address(tmp_path):
+    for host in ("0.0.0.0", "192.168.1.5", "::", "myhost.example.org"):
+        with pytest.raises(ConfigError, match="loopback"):
+            create_app(insecure_settings(tmp_path, api_host=host))
+    for host in ("127.0.0.1", "localhost", "::1", "127.0.0.5"):
+        create_app(insecure_settings(tmp_path, api_host=host))
+
+
+def test_a_token_allows_any_bind_address(tmp_path):
+    create_app(make_settings(tmp_path, api_host="0.0.0.0"))
+
+
+@pytest.fixture
+async def insecure(tmp_path):
+    app = create_app(insecure_settings(tmp_path))
+    await app.state.db.init()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://127.0.0.1:8800") as client:
+        yield client, app.state.db
+
+
+async def test_tokenless_mode_rejects_foreign_host_headers_dns_rebinding(insecure):
+    client, _ = insecure
+    assert (await client.get("/v1/tags")).status_code == 200
+    for host in ("evil.example.com", "evil.example.com:8800", "127.0.0.1.evil.com", ""):
+        r = await client.get("/v1/tags", headers={"Host": host})
+        assert r.status_code == 421, host
+    assert (await client.get("/v1/tags", headers={"Host": "localhost:8800"})).status_code == 200
+    assert (await client.get("/v1/tags", headers={"Host": "[::1]:8800"})).status_code == 200
+
+
+async def test_tokenless_mode_rejects_cross_site_posts(insecure):
+    client, db = insecure
+    await add(db, conv(1))
+    await store_extraction(db, "c1", None, clean_extraction({"action_items": ["Pay rent"]}))
+    (task,) = (await client.get("/v1/tasks")).json()
+    url = f"/v1/tasks/{task['id']}/approve"
+    evil = await client.post(url, headers={"Origin": "http://evil.example.com",
+                                           "Content-Type": "text/plain"})
+    assert evil.status_code == 403
+    assert (await client.get("/v1/tasks?status=approved")).json() == []  # nothing changed
+    null_origin = await client.post(url, headers={"Origin": "null"})
+    assert null_origin.status_code == 403
+    same = await client.post(url, headers={"Origin": "http://127.0.0.1:8800"})
+    assert same.status_code == 200
+    # non-browser clients send no Origin at all
+    await client.post(f"/v1/tasks/{task['id']}/done")
+    assert (await client.get("/v1/tasks?status=done")).json()[0]["id"] == task["id"]
+
+
+async def test_token_mode_does_not_install_the_local_guard(stack):
+    client, _, _ = stack
+    r = await client.get("/v1/tags", headers={**AUTH, "Host": "proxy.example.org"})
+    assert r.status_code == 200  # behind a reverse proxy the token is the protection
+
+
+@pytest.mark.parametrize("body", [b'{"title":"g","target":NaN}', b'{"title":"g","target":Infinity}',
+                                  b'{"title":"g","target":-Infinity}', b'{"value": NaN}'])
+async def test_nan_literals_in_json_are_a_clean_422_not_a_500(stack, body):
+    client, _, _ = stack
+    for path in ("/v1/goals", "/v1/goals/1/progress"):
+        r = await client.post(path, headers={**AUTH, "Content-Type": "application/json"},
+                              content=body)
+        assert r.status_code == 422, (path, r.status_code)
+        assert "NaN" not in r.text and "Infinity" not in r.text  # the input is not echoed
+
+
+async def test_validation_errors_never_echo_the_submitted_values(stack):
+    client, _, _ = stack
+    r = await client.post("/v1/goals", headers=AUTH, json={"title": "t", "unit": "x" * 99})
+    assert r.status_code == 422 and "x" * 20 not in r.text
+
+
+async def test_trailing_slash_does_not_redirect_before_auth(stack):
+    client, _, _ = stack
+    for path in ("/v1/goals/", "/v1/tasks/", "/v1/suggestions/"):
+        r = await client.get(path)
+        assert r.status_code == 404, path  # no 307 to the real route
+        assert "location" not in r.headers

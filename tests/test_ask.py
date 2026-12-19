@@ -99,3 +99,33 @@ async def test_sources_are_capped(db, settings):
     await store_extraction(db, "c1", None, clean_extraction(
         {"facts": [f"common topic number {i}" for i in range(15)]}))
     assert len(await retrieve(db, "common topic", settings.ask_max_sources)) == 8
+
+
+# ── review finding (T5): "grounded" must not overstate ──────────────────────
+
+
+async def test_invented_references_in_the_text_are_removed_and_ungrounded(db, settings):
+    await seed(db)
+    provider = MockProvider([reply("The sink leaks [1] and the cat eats cake [9].", [1, 9])])
+    out = await ask_question(db, LLMClient(provider, db, settings), settings, "sink")
+    assert "[9]" not in out.answer and "[1]" in out.answer
+    assert [c["n"] for c in out.citations] == [1]
+    assert out.grounded is False  # it referred to a source that does not exist
+
+
+async def test_valid_references_in_the_text_are_listed_even_if_the_model_forgot_them(db, settings):
+    await seed(db)
+    provider = MockProvider([reply("The sink leaks [1].", [])])
+    out = await ask_question(db, LLMClient(provider, db, settings), settings, "sink")
+    assert [c["n"] for c in out.citations] == [1] and out.grounded
+
+
+@pytest.mark.parametrize("marker", ["[0]", "[99]", "[123456]", "[-1]"])
+async def test_every_kind_of_bad_marker_is_stripped(db, settings, marker):
+    await seed(db)
+    provider = MockProvider([reply(f"The sink leaks {marker}.", [1])])
+    out = await ask_question(db, LLMClient(provider, db, settings), settings, "sink")
+    if marker == "[-1]":
+        assert out.grounded  # not a reference format: plain text, left alone
+    else:
+        assert marker not in out.answer and not out.grounded

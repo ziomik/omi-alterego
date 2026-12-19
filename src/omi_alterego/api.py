@@ -12,11 +12,14 @@ Security stance, same as the rest of the project:
 from __future__ import annotations
 
 import hmac
+import json
 import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -93,6 +96,46 @@ class BodyLimit:
         await send({"type": "http.response.body", "body": body})
 
 
+class LocalOnlyGuard:
+    """Extra protection for the *tokenless* mode (local experiments only).
+
+    Without a token any web page the user visits could otherwise call a localhost API
+    (cross-site POST, or DNS rebinding). So: the Host header must be a loopback name (or
+    listed in ALTEREGO_API_ALLOWED_HOSTS), and state-changing requests must not come from
+    another origin. With a token configured this guard is not installed: a browser cannot
+    attach the Authorization header cross-origin without a preflight the server refuses.
+    """
+
+    SAFE = {"GET", "HEAD", "OPTIONS"}
+
+    def __init__(self, app: ASGIApp, allowed_hosts: set[str]) -> None:
+        self.app = app
+        self.allowed = {"127.0.0.1", "localhost", "[::1]", "::1"} | allowed_hosts
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+        host = headers.get("host", "")
+        hostname = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+        if hostname.lower() not in self.allowed:
+            await self._deny(send, 421, "Unrecognised Host header")
+            return
+        if scope["method"] not in self.SAFE:
+            origin = headers.get("origin")
+            if origin is not None and origin.split("://", 1)[-1].lower() != host.lower():
+                await self._deny(send, 403, "Cross-origin requests are not allowed")
+                return
+        await self.app(scope, receive, send)
+
+    async def _deny(self, send: Send, status: int, detail: str) -> None:
+        body = json.dumps({"detail": detail}).encode()
+        await send({"type": "http.response.start", "status": status, "headers": [
+            (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
 class GoalIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=1000)
@@ -135,8 +178,19 @@ def create_app(settings: Settings | None = None, *, llm: LLMClient | None = None
     app = FastAPI(
         title="omi-alterego", version=__version__, lifespan=lifespan,
         docs_url=None, redoc_url=None, openapi_url=None,
+        redirect_slashes=False,  # a trailing slash must not redirect before authentication
     )
+    if not settings.api_token.get_secret_value():
+        extra = {h.strip().lower() for h in settings.api_allowed_hosts.split(",") if h.strip()}
+        app.add_middleware(LocalOnlyGuard, allowed_hosts=extra)
     app.add_middleware(BodyLimit, max_bytes=settings.api_max_body_bytes)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Report where and why, never what was sent (it can hold NaN/odd values and secrets).
+        errors = [{"loc": [str(x) for x in e.get("loc", ())], "msg": str(e.get("msg", ""))}
+                  for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": errors})
     app.state.db, app.state.settings, app.state.llm_state = db, settings, state
 
     expected = settings.api_token.get_secret_value()

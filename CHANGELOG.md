@@ -11,5 +11,6 @@
 - Memory (episodes/facts, SQLite FTS5 search) and a knowledge graph with relation validity, extracted by the LLM, idempotent and rebuilt when a conversation changes (`extract`, `search`, `kg`); tag cloud uses entity mentions as salience. Schema v3 (v2 databases migrate in place).
 - Action-item approval queue, goals (human-set progress, model-attached evidence only) and daily suggestions; schema v5.
 - `ask` (cited, third-person answers from extracted statements only) and an optional HTTP API (`serve`, token required, localhost, body/input limits).
+- Review fixes for the API: tokenless mode only on loopback plus Host/Origin guard; `grounded` no longer overstates (invented references removed); NaN/Infinity bodies give a clean 422; no redirect before auth.
 - Hardening from review: the database and its directory are created owner-only; control/format characters are stripped from model output and again when printing; results computed for an outdated version of a conversation are discarded; conversations that keep failing are set aside (`--retry-failed`); `resync` after restoring the bridge; `kg invalidate` decisions survive re-extraction.
 - Review fixes: provider errors carry only the HTTP status; "local" excludes link-local; remote endpoints must use https; printed URLs are redacted.

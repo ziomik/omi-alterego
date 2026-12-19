@@ -13,7 +13,7 @@ The optional **intelligence layer** for [omi-selfhost-bridge](https://github.com
 * **Action-item queue**: things people said someone should do are *proposed* (never acted on). Nothing leaves "pending" until you approve or discard it (`tasks approve|discard|done|reopen`). Your decisions survive re-extraction.
 * **Goals**: you enter them and you set their progress. The model may only attach evidence notes ("mentioned on this day") and a last-mentioned date; it never edits a goal.
 * **Suggestions**: up to three small next steps a day from your goals, approved tasks and recent recaps. Practical and low-stakes by instruction, generated at most once a day, dismissible. They are model output: use your judgement.
-* **Ask**: `omi-alterego ask "..."` answers questions about your recordings using only the extracted statements, in the third person, with numbered citations back to the conversations. If nothing relevant was extracted it says so without calling the model; an answer without a valid citation is flagged.
+* **Ask**: `omi-alterego ask "..."` answers questions about your recordings using only the extracted statements, in the third person, with numbered citations back to the conversations. If nothing relevant was extracted it says so without calling the model. `grounded` means *the answer cites at least one real source and contains no invented reference* (invented `[n]` markers are removed). It does **not** mean every sentence is supported by the sources: read the cited statements, and treat an ungrounded answer with caution.
 * **HTTP API** (optional): `omi-alterego serve` exposes the same data (search, graph, tags, summaries, tasks, goals, suggestions, ask) over HTTP for your own tools. Token required, localhost by default, no CORS, no docs routes.
 * **Daily summaries**: headline, overview, highlights and action items for a local day; regenerated only when that day's conversations changed.
 
@@ -104,7 +104,9 @@ curl -H "Authorization: Bearer $ALTEREGO_API_TOKEN" -H 'Content-Type: applicatio
 | `GET /v1/suggestions`, `POST /v1/suggestions/{id}/dismiss` | suggestions |
 | `POST /v1/ask` | cited answer (one budgeted LLM call; 429 when the budget is used up) |
 
-The token is accepted as `Authorization: Bearer` or `X-API-Token`, **never in the URL**. The server binds to `127.0.0.1`; if you expose it, put a TLS reverse proxy in front. Request bodies are capped (64 KB), inputs are bounded, interactive docs and the schema route are disabled, and access logging is off.
+The token is accepted as `Authorization: Bearer` or `X-API-Token`, **never in the URL**. The server binds to `127.0.0.1`. **If you leave localhost, put a TLS reverse proxy in front**: the API itself speaks plain HTTP and the token would otherwise travel in clear text.
+
+`ALTEREGO_ALLOW_INSECURE_NO_API_TOKEN=true` is for local experiments only: it is refused on any non-loopback address, and in that mode the server additionally rejects requests whose `Host` is not a loopback name (DNS rebinding) and cross-origin `POST`s (a website you visit could otherwise approve tasks or change goals on your behalf). Request bodies are capped (64 KB), inputs are bounded, interactive docs and the schema route are disabled, and access logging is off.
 
 ## Configuration
 

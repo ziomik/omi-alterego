@@ -8,6 +8,7 @@ person ("According to the recordings, ...") and are never presented as the user 
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,6 +24,9 @@ log = logging.getLogger(__name__)
 MAX_QUESTION = 500
 MAX_ANSWER = 1500
 NOT_FOUND = "There is nothing about that in the recordings."
+
+
+_MARKER = re.compile(r"\[(\d{1,6})\]")
 
 
 @dataclass
@@ -110,6 +114,21 @@ async def ask(db: Database, llm: LLMClient, settings: Settings, question: str) -
         if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= len(sources):
             if n not in used:
                 used.append(n)
+    # References written in the text must exist: valid ones are kept (and listed), invented
+    # ones are removed and the answer is no longer reported as grounded.
+    invented = False
+
+    def check(match: re.Match) -> str:
+        nonlocal invented
+        n = int(match.group(1))
+        if 1 <= n <= len(sources):
+            if n not in used:
+                used.append(n)
+            return match.group(0)
+        invented = True
+        return ""
+
+    text = re.sub(r"\s{2,}", " ", _MARKER.sub(check, text)).strip()
     citations = [
         {"n": n, "conv_id": sources[n - 1]["conv_id"], "day": sources[n - 1]["day"],
          "title": sources[n - 1]["title"], "text": sources[n - 1]["text"]}
@@ -119,4 +138,4 @@ async def ask(db: Database, llm: LLMClient, settings: Settings, question: str) -
         return Answer("The model returned no answer.", "failed")
     # "Grounded" = it cites at least one real source. An uncited answer is still returned,
     # but flagged, so a reader (or the CLI) can show it with a warning.
-    return Answer(text, "answered", citations, grounded=bool(citations))
+    return Answer(text, "answered", citations, grounded=bool(citations) and not invented)

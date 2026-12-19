@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     api_port: int = 8800
     api_token: SecretStr = SecretStr("")
     allow_insecure_no_api_token: bool = False
+    # Extra Host header values accepted in insecure (no-token) mode; loopback names always are.
+    api_allowed_hosts: str = ""
     api_max_body_bytes: int = 65_536
     ask_max_sources: int = 8
 
@@ -177,6 +179,15 @@ def validate_settings(settings: Settings) -> None:
         raise ConfigError("ALTEREGO_MAX_LLM_CALLS_PER_DAY must be >= 0.")
 
 
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
 def validate_api(settings: Settings) -> None:
     """Fail closed: the HTTP API exposes your transcripts' derivatives, so it needs a token."""
     if not settings.api_token.get_secret_value() and not settings.allow_insecure_no_api_token:
@@ -186,6 +197,12 @@ def validate_api(settings: Settings) -> None:
         )
     if not 1 <= settings.api_port <= 65535:
         raise ConfigError("ALTEREGO_API_PORT must be a valid port.")
+    if not settings.api_token.get_secret_value() and not _is_loopback(settings.api_host):
+        raise ConfigError(
+            "ALTEREGO_ALLOW_INSECURE_NO_API_TOKEN is only allowed on a loopback address "
+            "(ALTEREGO_API_HOST=127.0.0.1): without a token anyone who can reach the port "
+            "can read and change your data."
+        )
 
 
 def validate_common(settings: Settings) -> None:
