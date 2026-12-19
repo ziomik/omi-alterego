@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,7 +13,7 @@ from typing import Any
 
 import aiosqlite
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ae_meta (
@@ -44,7 +45,8 @@ CREATE TABLE IF NOT EXISTS ae_conversations (
     source_received  REAL NOT NULL,   -- the bridge's received_at (sync cursor)
     synced_at        REAL NOT NULL,
     tagged           INTEGER NOT NULL DEFAULT 0,
-    tag_attempts     INTEGER NOT NULL DEFAULT 0   -- failed tagging tries (quarantine)
+    tag_attempts     INTEGER NOT NULL DEFAULT 0,   -- failed tagging tries (quarantine)
+    extracted        INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_ae_conv_day ON ae_conversations(day);
 CREATE INDEX IF NOT EXISTS idx_ae_conv_untagged ON ae_conversations(tagged);
@@ -66,6 +68,55 @@ CREATE TABLE IF NOT EXISTS ae_daily_summaries (
     source_hash         TEXT NOT NULL,   -- which conversations/versions it was built from
     generated_at        REAL NOT NULL
 );
+
+-- Memory: short statements extracted from conversations. "episode" = something that
+-- happened; "fact" = something that is (or was said to be) true. Searchable with FTS5.
+CREATE TABLE IF NOT EXISTS ae_facts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    conv_id    TEXT NOT NULL REFERENCES ae_conversations(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK (kind IN ('episode', 'fact')),
+    text       TEXT NOT NULL,
+    day        TEXT,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ae_facts_conv ON ae_facts(conv_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS ae_facts_fts USING fts5(
+    text, content='ae_facts', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS ae_facts_ai AFTER INSERT ON ae_facts BEGIN
+    INSERT INTO ae_facts_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS ae_facts_ad AFTER DELETE ON ae_facts BEGIN
+    INSERT INTO ae_facts_fts(ae_facts_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+
+-- Knowledge graph: entities, where they were mentioned, and typed relations with
+-- a validity period (valid_to NULL = still believed true).
+CREATE TABLE IF NOT EXISTS ae_entities (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    name     TEXT NOT NULL,
+    name_key TEXT NOT NULL UNIQUE,   -- casefolded, whitespace-collapsed
+    type     TEXT NOT NULL DEFAULT 'other'
+);
+CREATE TABLE IF NOT EXISTS ae_entity_mentions (
+    entity_id INTEGER NOT NULL REFERENCES ae_entities(id) ON DELETE CASCADE,
+    conv_id   TEXT NOT NULL REFERENCES ae_conversations(id) ON DELETE CASCADE,
+    PRIMARY KEY (entity_id, conv_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ae_mentions_conv ON ae_entity_mentions(conv_id);
+CREATE TABLE IF NOT EXISTS ae_relations (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject_id  INTEGER NOT NULL REFERENCES ae_entities(id) ON DELETE CASCADE,
+    predicate   TEXT NOT NULL,
+    object_id   INTEGER NOT NULL REFERENCES ae_entities(id) ON DELETE CASCADE,
+    source_conv TEXT NOT NULL REFERENCES ae_conversations(id) ON DELETE CASCADE,
+    valid_from  TEXT,
+    valid_to    TEXT,
+    UNIQUE (subject_id, predicate, object_id, source_conv)
+);
+CREATE INDEX IF NOT EXISTS idx_ae_rel_subject ON ae_relations(subject_id);
+CREATE INDEX IF NOT EXISTS idx_ae_rel_object ON ae_relations(object_id);
+CREATE INDEX IF NOT EXISTS idx_ae_rel_source ON ae_relations(source_conv);
 """
 
 
@@ -104,6 +155,23 @@ def _chmod(path: Path, mode: int) -> None:
         pass
 
 
+async def clear_extraction(db: aiosqlite.Connection, conv_id: str) -> None:
+    """Drop what was derived from a conversation (it changed, or is being re-extracted)."""
+    await db.execute("DELETE FROM ae_facts WHERE conv_id = ?", (conv_id,))
+    await db.execute("DELETE FROM ae_relations WHERE source_conv = ?", (conv_id,))
+    await db.execute("DELETE FROM ae_entity_mentions WHERE conv_id = ?", (conv_id,))
+    await db.execute(
+        "DELETE FROM ae_entities WHERE id NOT IN (SELECT entity_id FROM ae_entity_mentions)"
+    )
+
+
+async def _ensure_column(db: aiosqlite.Connection, table: str, column: str, decl: str) -> None:
+    """Add a column to a table created by an older schema version."""
+    cur = await db.execute(f"PRAGMA table_info({table})")
+    if column not in {row[1] for row in await cur.fetchall()}:
+        await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path
@@ -113,7 +181,18 @@ class Database:
             _prepare_private_file(Path(self.path))
         async with self.connect() as db:
             await db.execute("PRAGMA journal_mode=WAL")
-            await db.executescript(SCHEMA)
+            try:
+                await db.executescript(SCHEMA)
+            except sqlite3.OperationalError as exc:
+                if "fts5" in str(exc).lower():
+                    raise RuntimeError(
+                        "This Python's SQLite was built without FTS5, which memory search "
+                        "needs. Use the official python.org / Docker python images or a "
+                        "distribution Python."
+                    ) from None
+                raise
+            await _ensure_column(db, "ae_conversations", "extracted", "INTEGER NOT NULL DEFAULT 0")
+            await _ensure_column(db, "ae_conversations", "tag_attempts", "INTEGER NOT NULL DEFAULT 0")
             await db.execute(
                 "INSERT INTO ae_meta (key, value) VALUES ('schema_version', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -174,12 +253,13 @@ class Database:
                      finished_at=excluded.finished_at, transcript_text=excluded.transcript_text,
                      source=excluded.source, day=excluded.day,
                      source_received=excluded.source_received, synced_at=excluded.synced_at,
-                     tagged=0, tag_attempts=0""",
+                     tagged=0, tag_attempts=0, extracted=0""",
                 (conv["id"], conv["uid"], conv["title"], conv["overview"], conv["category"],
                  conv["started_at"], conv["finished_at"], conv["transcript_text"],
                  conv["source"], day, conv["received_at"], time.time()),
             )
             await db.execute("DELETE FROM ae_tags WHERE conv_id = ?", (conv["id"],))
+            await clear_extraction(db, conv["id"])
             await db.commit()
         return True
 
