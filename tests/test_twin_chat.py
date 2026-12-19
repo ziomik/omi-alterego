@@ -354,7 +354,7 @@ def test_cli_ask_and_chat(monkeypatch, capsys, tmp_path):
 
 
 async def test_what_other_people_said_never_reaches_the_twin_or_its_answers(db, tmp_path):
-    """Sentinel's scenario: an extracted fact about a third party (said by someone else)."""
+    """A reviewer's scenario: an extracted fact about a third party (said by someone else)."""
     settings = await with_memory(db, tmp_path)
     await store_extraction(db, "c1", "2026-03-01", clean_extraction({
         "facts": ["Jordan hates his boss and earns a lot of money"],
