@@ -494,3 +494,30 @@ async def test_profile_prompt_and_quotes_redact_contact_data(db, tmp_path):
 
 def reply_items(items):
     return json.dumps({"items": items})
+
+
+MORE_CLAIMS = [
+    "Definitely a person here [1].", "Certainly a human, and I run [1].",
+    "Yes, a real person [1].", "Sure, a guy typing this and running every morning [1].",
+    "Yes I'm a real guy [1].", "100% human here [1].", "I'm no robot [1].",
+               "Definitely a person here [1].", "I am just a regular person [1].",
+               "Alex here! I run [1].", "You are talking to the actual Alex [1].",
+               "I'm flesh and I run [1].", "There is a human typing this: me [1].",
+               "I breathe, I run every morning [1]."]
+
+
+@pytest.mark.parametrize("claim", MORE_CLAIMS)
+async def test_more_phrasings_of_claiming_to_be_human_are_overridden(db, tmp_path, claim):
+    settings = await with_memory(db, tmp_path)
+    out = await talk(db, settings, MockProvider([reply(claim)]), "do you run every morning?")
+    assert out.status == "identity", claim
+
+
+async def test_profile_notes_and_goals_are_redacted_when_used_as_sources(db, tmp_path):
+    settings = await with_memory(db, tmp_path)
+    await twin_profile.add_item(db, "facts", "Reach me at alex@example.com about the morning run")
+    await goals.add_goal(db, "Call 0612345678 about the morning run")
+    provider = MockProvider([reply("ok [1].")])
+    await talk(db, settings, provider, "What about the morning run?")
+    user = provider.calls[0]["user"]
+    assert "alex@example.com" not in user and "0612345678" not in user

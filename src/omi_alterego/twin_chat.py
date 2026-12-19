@@ -79,6 +79,17 @@ _CLAIMS_HUMAN = re.compile(
     r"a man|a woman|a living|alive|the person|the owner)\b"
     r"|\bnot (a |an |some |just a |just an )?(machine|bot|robot|ai|a\.i\.|program|artificial|"
     r"computer|automated|chatbot|software|algorithm)\b"
+    r"|\b(100 ?% ?|totally |fully |just |truly |definitely |actually )(human|real|me)\b"
+    r"|\b(i am|i'm|im|myself|this is me)\b(\W+\w+){0,3}?\W+(a |an )?"
+    r"(human|person|guy|dude|man|woman|flesh|alive|robot|bot|machine)(?![-\w])"
+    r"|\b(definitely|certainly|absolutely|obviously|of course|sure|yes)\b[\s,.:!-]*"
+    r"(a |an |just a )?(real |regular |actual )?(person|human|guy|man|woman)(?![-\w])"
+    r"|\b(a|an) (real |regular |actual |living )?(person|human|guy|man|woman) "
+    r"(here|typing|writing|answering|speaking|talking)\b"
+    r"|\b(i am|i'm|im) (just )?(a |an )?(real |regular |normal |actual |flesh|living )?"
+    r"(guy|dude|person|man|woman|human|flesh)\b"
+    r"|\b(i'm|i am|there is|there's) (no|not a) (robot|bot)\b|\bno (robot|bot|machine)\b"
+    r"|\bhuman typing\b|\bi breathe\b|\bflesh\b"
     r"|\bnon sono (un |una )?(bot|robot|ia|macchina|programma)\b"
     r"|\bsono (un |una )?(umano|persona|uomo|donna|essere umano)\b",
     re.IGNORECASE,
@@ -93,6 +104,8 @@ def _claims_to_be_the_person(text: str, owner_name: str) -> bool:
         return bool(re.search(
             r"\b(i am|i'm|im|it's|it is|this is|that's|sono)\s+"
             r"(really |actually |truly |davvero |proprio )?" + re.escape(name) + r"\b",
+            text, re.IGNORECASE)) or bool(re.search(
+            r"\b(" + re.escape(name) + r" here|the (actual|real) " + re.escape(name) + r")\b",
             text, re.IGNORECASE))
     return False
 
@@ -200,13 +213,15 @@ async def gather_sources(
     ][:MAX_SOURCES_PROFILE]
     for it in related:
         quote = it["sources"][0] if it["sources"] else {}
-        sources.append({"kind": "profile", "text": it["text"], "conv_id": quote.get("conv_id"),
+        sources.append({"kind": "profile", "text": redact_pii(it["text"]),
+                        "conv_id": quote.get("conv_id"),
                         "day": quote.get("day"), "title": f"profile: {it['section']}"})
     for goal in (await list_goals(db, "active")):
         if asked & _words(goal["title"]) and len(
             [s for s in sources if s["kind"] == "goal"]
         ) < MAX_SOURCES_GOALS:
-            sources.append({"kind": "goal", "text": f"Goal: {goal['title']}", "conv_id": None,
+            sources.append({"kind": "goal", "text": redact_pii(f"Goal: {goal['title']}"),
+                            "conv_id": None,
                             "day": goal["deadline"], "title": "goal"})
     return sources
 
