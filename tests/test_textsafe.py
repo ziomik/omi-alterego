@@ -27,7 +27,7 @@ def test_strip_controls_newline_handling():
     assert strip_controls("a\nb") == "ab"
     assert strip_controls("a\nb", keep_newlines=True) == "a\nb"
     assert strip_controls("a\tb") == "a b"
-    assert strip_controls("Renée 日本語 🙂") == "Renée 日本語 🙂"
+    assert strip_controls("Zoë 日本語 🙂") == "Zoë 日本語 🙂"
 
 
 def test_printable_is_single_line():
