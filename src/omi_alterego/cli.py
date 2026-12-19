@@ -19,6 +19,15 @@ from .config import (
     validate_settings,
 )
 from .db import Database, utc_day
+from .extract import extract_pending
+from .knowledge import (
+    ENTITY_TYPES,
+    entity_graph,
+    entity_salience,
+    find_entities,
+    invalidate_relation,
+    search_memory,
+)
 from .llm import LLMClient, LLMError, build_provider
 from .summaries import summarize_day
 from .sync import CURSOR_KEY, sync_from_bridge
@@ -138,6 +147,55 @@ async def _tag(settings: Settings, retry_failed: bool = False) -> int:
     return await _with_llm(settings, action)
 
 
+async def _extract(settings: Settings) -> int:
+    async def action(db: Database, llm: LLMClient) -> int:
+        out = await extract_pending(db, llm, settings)
+        print(f"extract: {out['extracted']} extracted, {out['failed']} failed")
+        if out["stopped"]:
+            print(f"extract: stopped early: {out['stopped']}", file=sys.stderr)
+        return 0 if not out["stopped"] else 1
+
+    return await _with_llm(settings, action)
+
+
+async def _search(settings: Settings, query: str, limit: int) -> int:
+    validate_common(settings)
+    db = Database(settings.database_path)
+    await db.init()
+    rows = await search_memory(db, query, limit=limit)
+    for r in rows:
+        print(f"[{r['kind']}] {r['text']}  ({r['day'] or '?'}, {r['title'] or r['conv_id']})")
+    if not rows:
+        print("No matches.", file=sys.stderr)
+    return 0 if rows else 1
+
+
+async def _kg(settings: Settings, args) -> int:
+    validate_common(settings)
+    db = Database(settings.database_path)
+    await db.init()
+    if args.kg_command == "list":
+        for e in await find_entities(db, args.match or "", kind=args.type, limit=args.limit):
+            print(f"{e['mentions']:4d}  {e['type']:<12} {e['name']}")
+        return 0
+    if args.kg_command == "invalidate":
+        n = await invalidate_relation(db, args.subject, args.predicate, args.object, args.date)
+        print(f"kg: {n} relation(s) ended on {args.date}")
+        return 0 if n else 1
+    ent = await entity_graph(db, args.name, include_ended=args.all)
+    if ent is None:
+        print(f"No entity named {args.name!r}.", file=sys.stderr)
+        return 1
+    print(f"{ent['name']} ({ent['type']})")
+    for r in ent["relations"]:
+        arrow = "->" if r["direction"] == "out" else "<-"
+        ended = f"  [ended {r['valid_to']}]" if r["valid_to"] else ""
+        print(f"  {arrow} {r['predicate']} {r['other']}  (since {r['valid_from'] or '?'}){ended}")
+    for c in ent["conversations"][:10]:
+        print(f"  in: {c['day'] or '?'} {c['title'] or c['conv_id']}")
+    return 0
+
+
 async def _summarize(settings: Settings, day: str | None, force: bool) -> int:
     async def action(db: Database, llm: LLMClient) -> int:
         days = [day] if day else [
@@ -155,7 +213,8 @@ async def _show(settings: Settings, what: str, day: str | None, days: int) -> in
     db = Database(settings.database_path)
     await db.init()
     if what == "tags":
-        for row in await tag_cloud(db, settings, days=days):
+        salience = await entity_salience(db)
+        for row in await tag_cloud(db, settings, days=days, salience=salience):
             print(f"{row['score']:6.1f}  {row['count']:3d}  {printable(row['tag'])}")
         return 0
     chosen = day or (_today(settings) - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -178,6 +237,7 @@ async def _nightly(settings: Settings) -> int:
     if code:
         return code
     code = await _tag(settings)
+    code = await _extract(settings) or code
     return await _summarize(settings, None, False) or code
 
 
@@ -200,7 +260,25 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--days", type=int, default=30)
     p = sub.add_parser("summary", help="print a stored daily summary")
     p.add_argument("--date", help="local day, YYYY-MM-DD (default: yesterday)")
-    sub.add_parser("nightly", help="sync, then tag, then summarize (cron-friendly, idempotent)")
+    sub.add_parser("extract", help="extract memory statements and graph facts (uses the LLM)")
+    p = sub.add_parser("search", help="full-text search over extracted memory")
+    p.add_argument("query")
+    p.add_argument("--limit", type=int, default=10)
+    kg = sub.add_parser("kg", help="browse the knowledge graph")
+    kgs = kg.add_subparsers(dest="kg_command", required=True)
+    p = kgs.add_parser("show", help="one entity with its relations")
+    p.add_argument("name")
+    p.add_argument("--all", action="store_true", help="include ended relations")
+    p = kgs.add_parser("list", help="list entities (most mentioned first)")
+    p.add_argument("match", nargs="?", default="")
+    p.add_argument("--type", choices=ENTITY_TYPES)
+    p.add_argument("--limit", type=int, default=30)
+    p = kgs.add_parser("invalidate", help="mark a relation as no longer true")
+    p.add_argument("subject")
+    p.add_argument("predicate")
+    p.add_argument("object")
+    p.add_argument("--date", required=True, help="YYYY-MM-DD it stopped being true")
+    sub.add_parser("nightly", help="sync, tag, extract, summarize (cron-friendly, idempotent)")
     args = parser.parse_args(argv)
 
     settings = get_settings()
@@ -217,6 +295,12 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_tag(settings, args.retry_failed))
         if args.command == "resync":
             return asyncio.run(_resync(settings))
+        if args.command == "extract":
+            return asyncio.run(_extract(settings))
+        if args.command == "search":
+            return asyncio.run(_search(settings, args.query, args.limit))
+        if args.command == "kg":
+            return asyncio.run(_kg(settings, args))
         if args.command == "summarize":
             return asyncio.run(_summarize(settings, args.date, args.force))
         if args.command == "tags":

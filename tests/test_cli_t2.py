@@ -21,7 +21,12 @@ def stack(monkeypatch, tmp_path):
         body = json.loads(request.content)
         llm_calls.append(body)
         text = body["messages"][0]["content"]
-        if "daily recap" in text:
+        if "extract structured memory" in text:
+            reply = {"episodes": ["Fixed the sink"], "facts": ["The sink leaked"],
+                     "entities": [{"name": "Marco", "type": "person"}],
+                     "relations": [{"subject": "Marco", "predicate": "fixes",
+                                    "object": "the sink"}]}
+        elif "daily recap" in text:
             reply = {"headline": "Home and money", "overview": "Two things.",
                      "highlights": ["sink fixed"], "action_items": ["pay the plumber"]}
         else:
@@ -57,7 +62,7 @@ def test_nightly_syncs_tags_and_summarises_then_is_idempotent(stack, capsys):
     code, out, err = run(capsys, "nightly")
     assert code == 0, err
     assert "2 fetched" in out
-    assert "2 tagged" in out
+    assert "2 tagged" in out and "2 extracted" in out
     assert "summarize 2026-03-01" not in out  # the nightly default is yesterday/today, not March
 
     code, out, _ = run(capsys, "summarize", "--date", "2026-03-01")
@@ -72,6 +77,31 @@ def test_nightly_syncs_tags_and_summarises_then_is_idempotent(stack, capsys):
     assert code == 0 and "Home and money" in out and "[ ] pay the plumber" in out
     code, out, _ = run(capsys, "tags", "--days", "3650")
     assert "budget" in out and "home" in out
+
+
+def test_extract_search_and_graph_commands(stack, capsys):
+    run(capsys, "sync")
+    code, out, _ = run(capsys, "extract")
+    assert code == 0 and "2 extracted" in out
+    code, out, _ = run(capsys, "extract")
+    assert "0 extracted" in out
+    code, out, _ = run(capsys, "search", "sink")
+    assert code == 0 and "[fact] The sink leaked" in out
+    code, out, err = run(capsys, "search", "unicorn")
+    assert code == 1 and "No matches" in err
+    code, out, _ = run(capsys, "kg", "list", "mar")
+    assert code == 0 and "Marco" in out and "person" in out
+    code, out, _ = run(capsys, "kg", "show", "Marco")
+    assert "-> fixes the sink" in out
+    code, out, _ = run(capsys, "kg", "invalidate", "Marco", "fixes", "the sink",
+                       "--date", "2026-04-01")
+    assert code == 0 and "2 relation(s)" in out
+    code, out, _ = run(capsys, "kg", "show", "Marco")
+    assert "fixes" not in out
+    code, out, _ = run(capsys, "kg", "show", "Marco", "--all")
+    assert "[ended 2026-04-01]" in out
+    code, _, err = run(capsys, "kg", "show", "Nobody")
+    assert code == 1 and "No entity" in err
 
 
 def test_summary_for_a_missing_day_fails_politely(stack, capsys):

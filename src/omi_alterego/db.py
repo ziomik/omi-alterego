@@ -191,8 +191,8 @@ class Database:
                         "distribution Python."
                     ) from None
                 raise
-            await _ensure_column(db, "ae_conversations", "extracted", "INTEGER NOT NULL DEFAULT 0")
-            await _ensure_column(db, "ae_conversations", "tag_attempts", "INTEGER NOT NULL DEFAULT 0")
+            for column in ("extracted", "tag_attempts"):
+                await _ensure_column(db, "ae_conversations", column, "INTEGER NOT NULL DEFAULT 0")
             await db.execute(
                 "INSERT INTO ae_meta (key, value) VALUES ('schema_version', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
