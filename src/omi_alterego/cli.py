@@ -23,6 +23,7 @@ from .llm import LLMClient, LLMError, build_provider
 from .summaries import summarize_day
 from .sync import sync_from_bridge
 from .tags import tag_cloud, tag_pending
+from .textsafe import printable, strip_controls
 
 
 def _describe(settings: Settings) -> list[str]:
@@ -137,18 +138,20 @@ async def _show(settings: Settings, what: str, day: str | None, days: int) -> in
     await db.init()
     if what == "tags":
         for row in await tag_cloud(db, settings, days=days):
-            print(f"{row['score']:6.1f}  {row['count']:3d}  {row['tag']}")
+            print(f"{row['score']:6.1f}  {row['count']:3d}  {printable(row['tag'])}")
         return 0
     chosen = day or (_today(settings) - timedelta(days=1)).strftime("%Y-%m-%d")
     summary = await db.get_summary(chosen)
     if summary is None:
         print(f"No summary for {chosen}.", file=sys.stderr)
         return 1
-    print(f"{chosen}: {summary['headline']}\n\n{summary['overview']}")
+    # Stored text is already filtered; filter again on the way out (defence in depth).
+    print(f"{chosen}: {printable(summary['headline'])}\n")
+    print(strip_controls(summary["overview"], keep_newlines=True))
     for item in summary["highlights"]:
-        print(f"  * {item}")
+        print(f"  * {printable(item)}")
     for item in summary["action_items"]:
-        print(f"  [ ] {item}")
+        print(f"  [ ] {printable(item)}")
     return 0
 
 

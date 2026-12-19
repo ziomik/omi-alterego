@@ -10,6 +10,7 @@ from .config import Settings
 from .db import Database
 from .llm import LLMClient, LLMError, QuotaExceeded, untrusted_block
 from .llm.client import UNTRUSTED_NOTICE
+from .textsafe import strip_controls
 
 log = logging.getLogger(__name__)
 
@@ -23,7 +24,7 @@ def _clean_list(raw: object) -> list[str]:
     items = []
     for item in raw:
         if isinstance(item, (str, int, float)) and not isinstance(item, bool):
-            text = str(item).strip()[:MAX_ITEM_CHARS]
+            text = strip_controls(" ".join(str(item).split()))[:MAX_ITEM_CHARS].strip()
             if text:
                 items.append(text)
         if len(items) >= MAX_ITEMS:
@@ -33,8 +34,8 @@ def _clean_list(raw: object) -> list[str]:
 
 def clean_summary(data: dict[str, Any]) -> dict[str, Any] | None:
     """Validate the model's JSON. Returns None if it has nothing usable."""
-    headline = str(data.get("headline") or "").strip()[:300]
-    overview = str(data.get("overview") or "").strip()[:5000]
+    headline = strip_controls(" ".join(str(data.get("headline") or "").split()))[:300].strip()
+    overview = strip_controls(str(data.get("overview") or ""), keep_newlines=True)[:5000].strip()
     if not headline and not overview:
         return None
     return {

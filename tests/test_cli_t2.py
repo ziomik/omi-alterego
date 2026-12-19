@@ -108,3 +108,26 @@ def test_bad_config_exits_2(stack, monkeypatch, capsys):
 def test_the_token_never_appears_in_output(stack, capsys):
     code, out, err = run(capsys, "nightly")
     assert TOKEN not in out + err
+
+
+def test_stored_escape_sequences_never_reach_the_terminal(stack, capsys):
+    import asyncio
+
+    from omi_alterego.config import Settings
+    from omi_alterego.db import Database
+
+    run(capsys, "sync")
+    settings = Settings(_env_file=None)
+
+    async def poison():
+        db = Database(settings.database_path)
+        await db.init()
+        await db.save_summary(
+            "2026-03-01",
+            {"headline": "\x1b[2Jhead", "overview": "\x1b]0;x\x07over", "highlights": ["\x1b[1mh"],
+             "action_items": ["a‮b"]}, 1, "x")  # bypasses clean_summary on purpose
+
+    cli.get_settings.cache_clear()
+    asyncio.run(poison())
+    code, out, _ = run(capsys, "summary", "--date", "2026-03-01")
+    assert code == 0 and "\x1b" not in out and "\x07" not in out and "‮" not in out
