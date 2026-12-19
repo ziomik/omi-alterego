@@ -285,7 +285,12 @@ async def _twin_labels(settings: Settings, args) -> int:
         print(f"label: {'ok' if ok else 'unknown conversation or speaker'}")
         return 0 if ok else 1
     if cmd == "label-all":
-        n = await twin_store.label_everywhere(db, args.speaker, args.role)
+        try:
+            n = await twin_store.label_everywhere(
+                db, args.speaker, args.role, conversations=args.only_conversations)
+        except ValueError as exc:
+            print(f"label-all: {exc}", file=sys.stderr)
+            return 2
         print(f"label-all: {n} conversation(s) labelled")
         return 0
     status = await twin_store.twin_status(db, settings)
@@ -572,6 +577,8 @@ def main(argv: list[str] | None = None) -> int:
     p = tws.add_parser("label-all", help="label a speaker name wherever it has no label yet")
     p.add_argument("speaker")
     p.add_argument("role", choices=["owner", "other"])
+    p.add_argument("--only-conversations", nargs="+", metavar="ID",
+                   help="restrict to these conversations (required for SPEAKER_nn style names)")
     pf = tws.add_parser("profile", help="what the twin knows about you: view, edit, delete")
     pfs = pf.add_subparsers(dest="profile_command", required=True)
     p = pfs.add_parser("show", help="list profile items with their evidence")

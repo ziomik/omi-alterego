@@ -8,6 +8,7 @@ speaker's words as part of a profile: the owner-only selection lives in
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .config import Settings
@@ -144,16 +145,43 @@ async def set_role(
     return True
 
 
-async def label_everywhere(db: Database, speaker: str, role: str) -> int:
-    """Apply a label to every conversation that has ``speaker`` and no decision yet."""
+# Diarization labels ("SPEAKER_00", "0", "Speaker 1"...) are numbered per conversation: the same
+# label in two conversations is usually two different people.
+_DIARIZATION_INDEX = re.compile(r"^\s*((speaker|spk|s)[ _-]*)?\d+\s*$|^\s*$", re.IGNORECASE)
+
+
+def is_diarization_index(speaker: str) -> bool:
+    return bool(_DIARIZATION_INDEX.match(speaker))
+
+
+async def label_everywhere(
+    db: Database, speaker: str, role: str, *, conversations: list[str] | None = None
+) -> int:
+    """Apply a label to every conversation that has ``speaker`` and no decision yet.
+
+    Refuses generated diarization names such as ``SPEAKER_00``: they are re-numbered in every
+    conversation, so one label could attach a stranger's words to the owner. Use it only for
+    stable names (for example a name the Omi app assigned), or restrict it with
+    ``conversations``.
+    """
     if role not in ("owner", "other"):
         raise ValueError("role must be 'owner' or 'other'")
-    async with db.connect() as conn:
-        cur = await conn.execute(
-            "INSERT OR IGNORE INTO ae_speaker_roles (conv_id, speaker, role) "
-            "SELECT DISTINCT conv_id, speaker, ? FROM ae_segments WHERE speaker = ?",
-            (role, speaker),
+    if is_diarization_index(speaker) and not conversations:
+        raise ValueError(
+            f"{speaker!r} is a diarization number: it means a different person in each "
+            "conversation. Label it per conversation (`twin label`) or pass the conversation "
+            "ids explicitly."
         )
+    sql = (
+        "INSERT OR IGNORE INTO ae_speaker_roles (conv_id, speaker, role) "
+        "SELECT DISTINCT conv_id, speaker, ? FROM ae_segments WHERE speaker = ?"
+    )
+    args: list[Any] = [role, speaker]
+    if conversations:
+        sql += f" AND conv_id IN ({','.join('?' for _ in conversations)})"
+        args += list(conversations)
+    async with db.connect() as conn:
+        cur = await conn.execute(sql, args)
         await conn.commit()
         return cur.rowcount
 

@@ -193,11 +193,12 @@ async def test_label_everywhere_fills_gaps_but_never_overrides_a_decision(db, tm
         bridge.put(cid, segments=SEGMENTS)
     await mirrored(db, settings, bridge)
     await twin_store.set_role(db, "b", "SPEAKER_00", "other")
-    assert await twin_store.label_everywhere(db, "SPEAKER_00", "owner") == 2
+    assert await twin_store.label_everywhere(
+        db, "SPEAKER_00", "owner", conversations=["a", "b", "c"]) == 2
     owners = {s["conv_id"] for s in await twin_store.owner_segments(db, settings)}
     assert owners == {"a", "c"}
     with pytest.raises(ValueError):
-        await twin_store.label_everywhere(db, "SPEAKER_00", "boss")
+        await twin_store.label_everywhere(db, "SPEAKER_00", "boss", conversations=["a"])
 
 
 async def test_deleting_a_conversation_removes_its_segments_and_labels(db, tmp_path):
@@ -301,7 +302,7 @@ def test_cli_twin_flow(monkeypatch, capsys, tmp_path):
     assert run("twin", "label", "c1", "SPEAKER_77", "owner")[0] == 1
     code, out, _ = run("twin", "status")
     assert "owner_segments: 2" in out
-    code, out, _ = run("twin", "label-all", "SPEAKER_00", "owner")
+    code, out, _ = run("twin", "label-all", "SPEAKER_00", "owner", "--only-conversations", "c1")
     assert code == 0 and "0 conversation" in out  # already decided
     assert run("twin", "label", "c1", "SPEAKER_00", "none")[0] == 0
     assert "owner_segments: 0" in run("twin", "status")[1]
@@ -309,3 +310,55 @@ def test_cli_twin_flow(monkeypatch, capsys, tmp_path):
 
 def test_unused_imports_guard():
     assert os.sep
+
+
+# ── review finding: SPEAKER_nn is per conversation ───────────────────────────
+
+
+@pytest.mark.parametrize("name", ["SPEAKER_00", "speaker_1", "SPEAKER 02", "0", "3", "", "  ",
+                                  "Speaker-7", "S1"])
+def test_diarization_numbers_are_recognised(name):
+    assert twin_store.is_diarization_index(name)
+
+
+@pytest.mark.parametrize("name", ["Alex (app)", "Alex", "speaker_alex", "SPEAKER_ME"])
+def test_stable_names_are_not_diarization_numbers(name):
+    assert not twin_store.is_diarization_index(name)
+
+
+async def test_label_all_with_a_numbered_speaker_is_refused_so_strangers_stay_out(db, tmp_path):
+    settings = twin_cfg(tmp_path)
+    bridge = FakeBridge()
+    bridge.put("c1", segments=[{"text": "my own words here", "speaker": "SPEAKER_00"}])
+    bridge.put("c2", segments=[{"text": "a DIFFERENT person in c2", "speaker": "SPEAKER_00"}])
+    bridge.put("c3", segments=[{"text": "yet another stranger in c3", "speaker": "SPEAKER_00"}])
+    await mirrored(db, settings, bridge)
+    await twin_store.set_role(db, "c1", "SPEAKER_00", "owner")
+    with pytest.raises(ValueError, match="different person"):
+        await twin_store.label_everywhere(db, "SPEAKER_00", "owner")
+    texts = [s["text"] for s in await twin_store.owner_segments(db, settings)]
+    assert texts == ["my own words here"]  # c2 and c3 never became "the owner"
+
+
+async def test_label_all_works_for_stable_names_and_for_explicit_conversation_lists(db, tmp_path):
+    settings = twin_cfg(tmp_path)
+    bridge = FakeBridge()
+    for cid in ("a", "b", "c"):
+        bridge.put(cid, segments=[{"text": f"words in {cid} by a named speaker", "speaker": "Alex"},
+                                  {"text": f"{cid} numbered", "speaker": "SPEAKER_00"}])
+    await mirrored(db, settings, bridge)
+    assert await twin_store.label_everywhere(db, "Alex", "owner") == 3
+    assert await twin_store.label_everywhere(
+        db, "SPEAKER_00", "owner", conversations=["a"]) == 1  # explicit and narrow
+    owners = [s["conv_id"] + ":" + s["text"][:8] for s in await twin_store.owner_segments(
+        db, settings)]
+    assert "b:b number" not in owners and "a:a number" in owners
+
+
+def test_label_all_cli_explains_the_refusal(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("ALTEREGO_DATABASE_PATH", str(tmp_path / "la.db"))
+    monkeypatch.setenv("ALTEREGO_TWIN_ENABLED", "true")
+    cli.get_settings.cache_clear()
+    code = cli.main(["twin", "label-all", "SPEAKER_00", "owner"])
+    cli.get_settings.cache_clear()
+    assert code == 2 and "different person" in capsys.readouterr().err

@@ -95,9 +95,11 @@ What the twin is built from, step by step (the example user is the fictional "Al
    ```bash
    omi-alterego twin speakers <conversation-id>          # speakers, how much they said, a short sample
    omi-alterego twin label <conversation-id> SPEAKER_00 owner
-   omi-alterego twin label-all SPEAKER_00 owner          # same speaker name everywhere it is not labelled yet
+   omi-alterego twin label-all "Alex (app)" owner       # a STABLE speaker name, everywhere it is not labelled yet
    omi-alterego twin status
    ```
+   **Warning:** generated names such as `SPEAKER_00` are numbered *per conversation*: `SPEAKER_00` in one conversation is usually a different person from `SPEAKER_00` in the next. That is why `label-all` refuses such names (unless you also pass `--only-conversations ID ...`): label them one conversation at a time with `twin label`. `twin speakers` shows a short sample of what each speaker said (including other people) only so that you can recognise yourself.
+
    Omi's own `is_user` flag is **ignored** unless you set `ALTEREGO_TWIN_TRUST_IS_USER=true`; your explicit labels always win. Speakers you label `other`, and every unlabelled speaker, never contribute to anything the twin learns.
 3. **Your profile.** `omi-alterego twin profile build` asks the model to describe *you* (how you write, what you talk about, opinions and facts you stated, habits) from **your labelled sentences only**: other speakers' words are never sent for this. Each item must cite your own words as evidence, and items that mention named other people are dropped, so the profile is never a profile of anyone else (this last filter is a heuristic: review the result). You can see, add, edit and delete everything:
    ```bash
