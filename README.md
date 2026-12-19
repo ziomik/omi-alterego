@@ -2,7 +2,7 @@
 
 The optional **intelligence layer** for [omi-selfhost-bridge](https://github.com/ziomik/omi-selfhost-bridge). The bridge receives and stores what your Omi wearable records; this project reads that data through the bridge's HTTP API and adds LLM-powered features on top, with **its own database** and **no code dependency** on the bridge.
 
-> **Status: early (v0.1, work in progress).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, daily summaries, searchable memory, a knowledge graph, goals, an action-item approval queue and suggestions. An HTTP API and "ask" are planned (see [Roadmap](#roadmap)) and are **not implemented yet**. Nothing here has been run against a real Omi device. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
+> **Status: early (v0.1, work in progress).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, daily summaries, searchable memory, a knowledge graph, goals, an action-item approval queue and suggestions. "Ask" with citations and an optional HTTP API are included too (see [Roadmap](#roadmap)) and are **not implemented yet**. Nothing here has been run against a real Omi device. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
 
 ## What exists today
 
@@ -13,6 +13,8 @@ The optional **intelligence layer** for [omi-selfhost-bridge](https://github.com
 * **Action-item queue**: things people said someone should do are *proposed* (never acted on). Nothing leaves "pending" until you approve or discard it (`tasks approve|discard|done|reopen`). Your decisions survive re-extraction.
 * **Goals**: you enter them and you set their progress. The model may only attach evidence notes ("mentioned on this day") and a last-mentioned date; it never edits a goal.
 * **Suggestions**: up to three small next steps a day from your goals, approved tasks and recent recaps. Practical and low-stakes by instruction, generated at most once a day, dismissible. They are model output: use your judgement.
+* **Ask**: `omi-alterego ask "..."` answers questions about your recordings using only the extracted statements, in the third person, with numbered citations back to the conversations. If nothing relevant was extracted it says so without calling the model; an answer without a valid citation is flagged.
+* **HTTP API** (optional): `omi-alterego serve` exposes the same data (search, graph, tags, summaries, tasks, goals, suggestions, ask) over HTTP for your own tools. Token required, localhost by default, no CORS, no docs routes.
 * **Daily summaries**: headline, overview, highlights and action items for a local day; regenerated only when that day's conversations changed.
 
 * **Provider-agnostic LLM client**: Anthropic, any OpenAI-compatible server (OpenAI, vLLM, LM Studio, …) and Ollama. Plain `httpx`, no vendor SDKs.
@@ -52,6 +54,7 @@ omi-alterego goals progress 1 80        # you decide the progress; goals list/no
 omi-alterego goals check                # attach evidence notes from recent conversations (LLM)
 omi-alterego suggest                    # today's suggestions (LLM, once a day)
 omi-alterego suggestions                # list; "suggestions dismiss 2"
+omi-alterego ask "What did I decide about the kitchen?"   # cited answer from your own data
 omi-alterego tags --days 30   # the tag cloud
 omi-alterego summary --date 2026-03-01
 omi-alterego nightly          # sync + tag + extract + summarize (+ goals check); idempotent, safe to run from cron
@@ -79,6 +82,30 @@ ALTEREGO_LLM_API_KEY=<your key>        # only ever in .env or the environment
 ALTEREGO_ALLOW_REMOTE_LLM=true         # "my transcript text may be sent to this provider"
 ```
 
+## HTTP API (optional)
+
+```bash
+pip install -e ".[api]"
+# .env: ALTEREGO_API_TOKEN=<long random string>   (required; the server refuses to start without it)
+omi-alterego serve                    # http://127.0.0.1:8800
+curl -H "Authorization: Bearer $ALTEREGO_API_TOKEN" "http://127.0.0.1:8800/v1/search?q=plumber"
+curl -H "Authorization: Bearer $ALTEREGO_API_TOKEN" -H 'Content-Type: application/json' \
+     -d '{"question": "Who fixed the sink?"}' http://127.0.0.1:8800/v1/ask
+```
+
+| Route | |
+|---|---|
+| `GET /healthz` | status and versions (no token) |
+| `GET /v1/search?q=` | memory search |
+| `GET /v1/entities`, `GET /v1/entities/{name}` | knowledge graph |
+| `GET /v1/tags?days=`, `GET /v1/summaries`, `GET /v1/summaries/{day}` | tag cloud, daily summaries |
+| `GET /v1/tasks?status=`, `POST /v1/tasks/{id}/{approve\|discard\|done\|reopen}` | action-item queue |
+| `GET/POST /v1/goals`, `POST /v1/goals/{id}/progress`, `POST /v1/goals/{id}/status`, `GET /v1/goals/{id}/notes` | goals |
+| `GET /v1/suggestions`, `POST /v1/suggestions/{id}/dismiss` | suggestions |
+| `POST /v1/ask` | cited answer (one budgeted LLM call; 429 when the budget is used up) |
+
+The token is accepted as `Authorization: Bearer` or `X-API-Token`, **never in the URL**. The server binds to `127.0.0.1`; if you expose it, put a TLS reverse proxy in front. Request bodies are capped (64 KB), inputs are bounded, interactive docs and the schema route are disabled, and access logging is off.
+
 ## Configuration
 
 All variables are listed with comments in [`.env.example`](.env.example). Without any LLM provider configured the program does nothing that needs a model.
@@ -92,6 +119,8 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 | `ALTEREGO_ALLOW_REMOTE_LLM` | `false` | Must be `true` for any non-local endpoint |
 | `ALTEREGO_MAX_LLM_CALLS_PER_DAY` | `200` | Daily budget (UTC); `0` = no calls |
 | `ALTEREGO_BRIDGE_URL` / `ALTEREGO_BRIDGE_TOKEN` | `http://127.0.0.1:8000` / – | The bridge's read API and its token |
+| `ALTEREGO_API_TOKEN` | – | Required to run `serve` (`ALTEREGO_ALLOW_INSECURE_NO_API_TOKEN=true` only for local experiments) |
+| `ALTEREGO_API_HOST` / `ALTEREGO_API_PORT` | `127.0.0.1` / `8800` | Where `serve` listens |
 | `ALTEREGO_TIMEZONE` | `UTC` | IANA zone that defines "a day" (e.g. `Europe/Rome`) |
 | `ALTEREGO_LANGUAGE` | `English` | Language of tags and summaries |
 | `ALTEREGO_DATABASE_PATH` | `./data/alterego.db` | This project's own SQLite file |
@@ -129,7 +158,7 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 - [x] Tags and daily summaries
 - [x] Memory (full-text search) and a knowledge graph
 - [x] Goals, action-item approval queue, suggestions
-- [ ] "Ask" over your own transcripts, with citations
+- [x] "Ask" over your own transcripts, with citations; optional HTTP API
 - [ ] `omi-selfhost-stack`: one docker-compose for bridge + STT + this project (+ Ollama), with an end-to-end test
 
 ## Development
