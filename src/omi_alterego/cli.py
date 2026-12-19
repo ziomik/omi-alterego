@@ -26,6 +26,7 @@ from .knowledge import (
     entity_salience,
     find_entities,
     invalidate_relation,
+    reset_extract_failures,
     search_memory,
 )
 from .llm import LLMClient, LLMError, build_provider
@@ -147,10 +148,18 @@ async def _tag(settings: Settings, retry_failed: bool = False) -> int:
     return await _with_llm(settings, action)
 
 
-async def _extract(settings: Settings) -> int:
+async def _extract(settings: Settings, retry_failed: bool = False) -> int:
     async def action(db: Database, llm: LLMClient) -> int:
+        if retry_failed:
+            print(f"extract: {await reset_extract_failures(db)} conversation(s) queued for retry")
         out = await extract_pending(db, llm, settings)
         print(f"extract: {out['extracted']} extracted, {out['failed']} failed")
+        if out["quarantined"]:
+            print(
+                f"extract: {out['quarantined']} conversation(s) set aside after repeated "
+                "failures (run `omi-alterego extract --retry-failed` to try again)",
+                file=sys.stderr,
+            )
         if out["stopped"]:
             print(f"extract: stopped early: {out['stopped']}", file=sys.stderr)
         return 0 if not out["stopped"] else 1
@@ -164,7 +173,8 @@ async def _search(settings: Settings, query: str, limit: int) -> int:
     await db.init()
     rows = await search_memory(db, query, limit=limit)
     for r in rows:
-        print(f"[{r['kind']}] {r['text']}  ({r['day'] or '?'}, {r['title'] or r['conv_id']})")
+        where = printable(r["title"] or r["conv_id"])
+        print(f"[{r['kind']}] {printable(r['text'])}  ({r['day'] or '?'}, {where})")
     if not rows:
         print("No matches.", file=sys.stderr)
     return 0 if rows else 1
@@ -176,7 +186,7 @@ async def _kg(settings: Settings, args) -> int:
     await db.init()
     if args.kg_command == "list":
         for e in await find_entities(db, args.match or "", kind=args.type, limit=args.limit):
-            print(f"{e['mentions']:4d}  {e['type']:<12} {e['name']}")
+            print(f"{e['mentions']:4d}  {e['type']:<12} {printable(e['name'])}")
         return 0
     if args.kg_command == "invalidate":
         n = await invalidate_relation(db, args.subject, args.predicate, args.object, args.date)
@@ -186,13 +196,14 @@ async def _kg(settings: Settings, args) -> int:
     if ent is None:
         print(f"No entity named {args.name!r}.", file=sys.stderr)
         return 1
-    print(f"{ent['name']} ({ent['type']})")
+    print(f"{printable(ent['name'])} ({ent['type']})")
     for r in ent["relations"]:
         arrow = "->" if r["direction"] == "out" else "<-"
         ended = f"  [ended {r['valid_to']}]" if r["valid_to"] else ""
-        print(f"  {arrow} {r['predicate']} {r['other']}  (since {r['valid_from'] or '?'}){ended}")
+        other = printable(r["other"])
+        print(f"  {arrow} {r['predicate']} {other}  (since {r['valid_from'] or '?'}){ended}")
     for c in ent["conversations"][:10]:
-        print(f"  in: {c['day'] or '?'} {c['title'] or c['conv_id']}")
+        print(f"  in: {c['day'] or '?'} {printable(c['title'] or c['conv_id'])}")
     return 0
 
 
@@ -260,7 +271,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--days", type=int, default=30)
     p = sub.add_parser("summary", help="print a stored daily summary")
     p.add_argument("--date", help="local day, YYYY-MM-DD (default: yesterday)")
-    sub.add_parser("extract", help="extract memory statements and graph facts (uses the LLM)")
+    p = sub.add_parser("extract", help="extract memory statements and graph facts (uses the LLM)")
+    p.add_argument("--retry-failed", action="store_true",
+                   help="also retry conversations set aside after repeated failures")
     p = sub.add_parser("search", help="full-text search over extracted memory")
     p.add_argument("query")
     p.add_argument("--limit", type=int, default=10)
@@ -296,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "resync":
             return asyncio.run(_resync(settings))
         if args.command == "extract":
-            return asyncio.run(_extract(settings))
+            return asyncio.run(_extract(settings, args.retry_failed))
         if args.command == "search":
             return asyncio.run(_search(settings, args.query, args.limit))
         if args.command == "kg":

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .db import Database
+from .textsafe import strip_controls
 
 ENTITY_TYPES = ("person", "place", "organization", "project", "topic", "event", "thing", "other")
 
@@ -36,7 +37,10 @@ def name_key(name: str) -> str:
 def _clean_text(value: Any, limit: int = MAX_TEXT) -> str:
     if not isinstance(value, (str, int, float)) or isinstance(value, bool):
         return ""
-    return re.sub(r"\s+", " ", _CONTROL.sub(" ", str(value))).strip()[:limit]
+    # Control characters become spaces (they separate words); format characters such as
+    # bidi overrides and zero-width joiners are removed outright.
+    spaced = _CONTROL.sub(" ", str(value))
+    return re.sub(r"\s+", " ", strip_controls(spaced)).strip()[:limit]
 
 
 def _clean_name(value: Any) -> str:
@@ -110,12 +114,29 @@ def clean_extraction(data: dict[str, Any]) -> Extraction:
 
 
 async def store_extraction(
-    db: Database, conv_id: str, day: str | None, extraction: Extraction
-) -> None:
-    """Replace everything derived from ``conv_id`` with ``extraction`` (one transaction)."""
+    db: Database,
+    conv_id: str,
+    day: str | None,
+    extraction: Extraction,
+    *,
+    version: float | None = None,
+) -> bool:
+    """Replace everything derived from ``conv_id`` with ``extraction`` (one transaction).
+
+    With ``version`` (the ``source_received`` the extraction was computed from) nothing
+    is written if the conversation was rewritten meanwhile; returns whether it was stored.
+    """
     from .db import clear_extraction
 
     async with db.connect() as conn:
+        cur = await conn.execute(
+            "UPDATE ae_conversations SET extracted = 1 WHERE id = ? "
+            "AND (? IS NULL OR source_received = ?)",
+            (conv_id, version, version),
+        )
+        if cur.rowcount != 1:
+            await conn.rollback()
+            return False
         await clear_extraction(conn, conv_id)
         now = time.time()
         for kind, items in (("episode", extraction.episodes), ("fact", extraction.facts)):
@@ -155,18 +176,63 @@ async def store_extraction(
                 "(subject_id, predicate, object_id, source_conv, valid_from) VALUES (?,?,?,?,?)",
                 (sid, predicate, oid, conv_id, day),
             )
-        await conn.execute("UPDATE ae_conversations SET extracted = 1 WHERE id = ?", (conv_id,))
+        # Re-apply decisions made with `kg invalidate`, so they survive re-extraction.
+        await conn.execute(
+            "UPDATE ae_relations SET valid_to = (SELECT i.valid_to FROM ae_invalidations i "
+            "WHERE i.predicate = ae_relations.predicate "
+            "AND i.subject_key = (SELECT name_key FROM ae_entities WHERE id = subject_id) "
+            "AND i.object_key = (SELECT name_key FROM ae_entities WHERE id = object_id)) "
+            "WHERE source_conv = ? AND valid_to IS NULL AND EXISTS ("
+            "SELECT 1 FROM ae_invalidations i WHERE i.predicate = ae_relations.predicate "
+            "AND i.subject_key = (SELECT name_key FROM ae_entities WHERE id = subject_id) "
+            "AND i.object_key = (SELECT name_key FROM ae_entities WHERE id = object_id))",
+            (conv_id,),
+        )
+        await conn.commit()
+    return True
+
+
+async def unextracted_conversations(
+    db: Database, limit: int, *, max_attempts: int = 3
+) -> list[dict[str, Any]]:
+    """Conversations still to process; ones that failed ``max_attempts`` times are skipped."""
+    async with db.connect() as conn:
+        cur = await conn.execute(
+            "SELECT id, title, overview, transcript_text, day, source_received "
+            "FROM ae_conversations WHERE extracted = 0 AND extract_attempts < ? "
+            "ORDER BY source_received LIMIT ?",
+            (max_attempts, limit),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def record_extract_failure(db: Database, conv_id: str, version: float) -> None:
+    async with db.connect() as conn:
+        await conn.execute(
+            "UPDATE ae_conversations SET extract_attempts = extract_attempts + 1 "
+            "WHERE id = ? AND source_received = ?",
+            (conv_id, version),
+        )
         await conn.commit()
 
 
-async def unextracted_conversations(db: Database, limit: int) -> list[dict[str, Any]]:
+async def reset_extract_failures(db: Database) -> int:
     async with db.connect() as conn:
         cur = await conn.execute(
-            "SELECT id, title, overview, transcript_text, day FROM ae_conversations "
-            "WHERE extracted = 0 ORDER BY source_received LIMIT ?",
-            (limit,),
+            "UPDATE ae_conversations SET extract_attempts = 0 "
+            "WHERE extracted = 0 AND extract_attempts > 0"
         )
-        return [dict(r) for r in await cur.fetchall()]
+        await conn.commit()
+        return cur.rowcount
+
+
+async def quarantined_extract_count(db: Database, max_attempts: int = 3) -> int:
+    async with db.connect() as conn:
+        cur = await conn.execute(
+            "SELECT COUNT(*) FROM ae_conversations WHERE extracted = 0 AND extract_attempts >= ?",
+            (max_attempts,),
+        )
+        return int((await cur.fetchone())[0])
 
 
 # ── searching ────────────────────────────────────────────────────────────────
@@ -259,6 +325,12 @@ async def invalidate_relation(
     if not pred or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", valid_to):
         return 0
     async with db.connect() as conn:
+        # Remember the decision so that re-extracting the source conversation keeps it.
+        await conn.execute(
+            "INSERT INTO ae_invalidations (subject_key, predicate, object_key, valid_to) "
+            "VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
+            (name_key(subject), pred, name_key(obj), valid_to),
+        )
         cur = await conn.execute(
             "UPDATE ae_relations SET valid_to = ? WHERE valid_to IS NULL AND predicate = ? "
             "AND subject_id = (SELECT id FROM ae_entities WHERE name_key = ?) "

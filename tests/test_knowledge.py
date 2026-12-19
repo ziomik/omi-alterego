@@ -186,7 +186,7 @@ async def test_extract_pending_end_to_end_with_mock_llm(db, settings):
     await add(db, conv(1), conv(2))
     provider = MockProvider([json.dumps(GOOD)])
     out = await extract_pending(db, LLMClient(provider, db, settings), settings)
-    assert out == {"extracted": 2, "failed": 0, "stopped": ""}
+    assert out == {"extracted": 2, "failed": 0, "stopped": "", "quarantined": 0}
     again = await extract_pending(db, LLMClient(provider, db, settings), settings)
     assert again["extracted"] == 0 and len(provider.calls) == 2  # idempotent
 
@@ -252,4 +252,79 @@ async def test_schema_v2_database_is_migrated_in_place(tmp_path):
     await database.init()
     await database.init()  # idempotent
     assert [c["id"] for c in await unextracted_conversations(database, 10)] == ["old"]
-    assert await database.get_meta("schema_version") == "3"
+    assert await database.get_meta("schema_version") == "4"
+
+
+# ── review findings (T3) ─────────────────────────────────────────────────────
+
+
+async def test_extraction_for_an_outdated_version_is_discarded(db, settings):
+    """sync rewrites the conversation while the LLM call is in flight."""
+    import json
+
+    await add(db, conv(1, id="c1", received_at=1.0))
+
+    class Racy(MockProvider):
+        async def complete(self, system, user, **kw):
+            await db.upsert_conversation(conv(1, id="c1", received_at=2.0, title="NEW"), None)
+            return await super().complete(system, user, **kw)
+
+    out = await extract_pending(
+        db, LLMClient(Racy([json.dumps(GOOD)]), db, settings), settings
+    )
+    assert out["extracted"] == 0
+    assert await search_memory(db, "plumber") == []  # stale statements not stored
+    assert await entity_graph(db, "Marco") is None
+    pending = await unextracted_conversations(db, 10)
+    assert [(c["id"], c["source_received"]) for c in pending] == [("c1", 2.0)]  # redone later
+
+
+async def test_failing_extraction_is_set_aside_then_retried_on_request(db, tmp_path):
+    from omi_alterego.knowledge import quarantined_extract_count, reset_extract_failures
+
+    s = Settings(_env_file=None, database_path=str(tmp_path / "q.db"), max_enrichment_attempts=2)
+    await add(db, conv(1))
+    provider = MockProvider(["garbage"])
+    llm = LLMClient(provider, db, s)
+    # "garbage" is not JSON -> LLMOutputError -> counted as a failed attempt
+    for _ in range(4):
+        out = await extract_pending(db, llm, s)
+    assert len(provider.calls) == 2 and out["quarantined"] == 1
+    assert await quarantined_extract_count(db, 2) == 1
+    assert await reset_extract_failures(db) == 1
+    await extract_pending(db, llm, s)
+    assert len(provider.calls) == 3
+
+
+async def test_bidi_and_format_characters_are_removed_from_stored_statements(db, settings):
+    e = clean_extraction({
+        "facts": ["abc\u202edef", "zero\u200bwidth"],
+        "entities": [{"name": "Ma\u202erco", "type": "person"}],
+        "relations": [{"subject": "A\u2066nn", "predicate": "knows", "object": "Bob"}],
+    })
+    blob = repr((e.facts, e.entities, e.relations))
+    assert "\u202e" not in blob and "\u200b" not in blob and "\u2066" not in blob
+    assert e.facts == ["abcdef", "zerowidth"]
+
+
+async def test_manual_invalidation_survives_reextraction_and_conversation_changes(db, settings):
+    await stored(db, settings)
+    assert await invalidate_relation(db, "Marco", "fixes", "Kitchen sink", "2026-04-01") == 1
+    # the source conversation is re-extracted (e.g. after an edit on the bridge)
+    await db.upsert_conversation(conv(1, id="c1", received_at=9000.0), "2026-03-01")
+    await store_extraction(db, "c1", "2026-03-01", clean_extraction(GOOD), version=9000.0)
+    assert (await entity_graph(db, "Marco"))["relations"] == []  # still ended
+    ended = (await entity_graph(db, "Marco", include_ended=True))["relations"]
+    assert [r["valid_to"] for r in ended] == ["2026-04-01"]
+
+
+async def test_invalidation_applies_to_relations_extracted_later_from_other_conversations(
+    db, settings
+):
+    await stored(db, settings)
+    await invalidate_relation(db, "Marco", "fixes", "Kitchen sink", "2026-04-01")
+    await add(db, conv(2, id="c2"))
+    await store_extraction(db, "c2", "2026-05-01", clean_extraction(GOOD))
+    rels = (await entity_graph(db, "Marco", include_ended=True))["relations"]
+    assert {(r["source_conv"], r["valid_to"]) for r in rels} == {
+        ("c1", "2026-04-01"), ("c2", "2026-04-01")}

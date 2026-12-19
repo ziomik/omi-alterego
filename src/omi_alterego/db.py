@@ -13,7 +13,7 @@ from typing import Any
 
 import aiosqlite
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ae_meta (
@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS ae_conversations (
     synced_at        REAL NOT NULL,
     tagged           INTEGER NOT NULL DEFAULT 0,
     tag_attempts     INTEGER NOT NULL DEFAULT 0,   -- failed tagging tries (quarantine)
-    extracted        INTEGER NOT NULL DEFAULT 0
+    extracted        INTEGER NOT NULL DEFAULT 0,
+    extract_attempts INTEGER NOT NULL DEFAULT 0   -- failed extraction tries (quarantine)
 );
 CREATE INDEX IF NOT EXISTS idx_ae_conv_day ON ae_conversations(day);
 CREATE INDEX IF NOT EXISTS idx_ae_conv_untagged ON ae_conversations(tagged);
@@ -117,6 +118,15 @@ CREATE TABLE IF NOT EXISTS ae_relations (
 CREATE INDEX IF NOT EXISTS idx_ae_rel_subject ON ae_relations(subject_id);
 CREATE INDEX IF NOT EXISTS idx_ae_rel_object ON ae_relations(object_id);
 CREATE INDEX IF NOT EXISTS idx_ae_rel_source ON ae_relations(source_conv);
+-- Manual "this is no longer true" decisions. Kept separately so that re-extracting a
+-- conversation does not bring an ended relation back.
+CREATE TABLE IF NOT EXISTS ae_invalidations (
+    subject_key TEXT NOT NULL,
+    predicate   TEXT NOT NULL,
+    object_key  TEXT NOT NULL,
+    valid_to    TEXT NOT NULL,
+    PRIMARY KEY (subject_key, predicate, object_key)
+);
 """
 
 
@@ -191,7 +201,7 @@ class Database:
                         "distribution Python."
                     ) from None
                 raise
-            for column in ("extracted", "tag_attempts"):
+            for column in ("extracted", "tag_attempts", "extract_attempts"):
                 await _ensure_column(db, "ae_conversations", column, "INTEGER NOT NULL DEFAULT 0")
             await db.execute(
                 "INSERT INTO ae_meta (key, value) VALUES ('schema_version', ?) "
@@ -253,7 +263,7 @@ class Database:
                      finished_at=excluded.finished_at, transcript_text=excluded.transcript_text,
                      source=excluded.source, day=excluded.day,
                      source_received=excluded.source_received, synced_at=excluded.synced_at,
-                     tagged=0, tag_attempts=0, extracted=0""",
+                     tagged=0, tag_attempts=0, extracted=0, extract_attempts=0""",
                 (conv["id"], conv["uid"], conv["title"], conv["overview"], conv["category"],
                  conv["started_at"], conv["finished_at"], conv["transcript_text"],
                  conv["source"], day, conv["received_at"], time.time()),

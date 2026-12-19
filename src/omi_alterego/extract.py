@@ -11,6 +11,8 @@ from .knowledge import (
     MAX_EPISODES,
     MAX_FACTS,
     clean_extraction,
+    quarantined_extract_count,
+    record_extract_failure,
     store_extraction,
     unextracted_conversations,
 )
@@ -43,7 +45,10 @@ async def extract_pending(
     """Extract memory and graph facts for conversations not processed yet (idempotent)."""
     done = failed = 0
     stopped = ""
-    for conv in await unextracted_conversations(db, limit):
+    pending = await unextracted_conversations(
+        limit=limit, db=db, max_attempts=settings.max_enrichment_attempts
+    )
+    for conv in pending:
         system, user = build_prompt(conv, settings, llm.max_input_chars)
         try:
             data = await llm.complete_json(system, user, max_tokens=900)
@@ -52,9 +57,18 @@ async def extract_pending(
             break
         except LLMError as exc:
             log.warning("extraction for %s failed: %s", conv["id"], exc)
+            await record_extract_failure(db, conv["id"], conv["source_received"])
             failed += 1
             continue
-        # An empty extraction is a valid answer: mark the conversation done.
-        await store_extraction(db, conv["id"], conv["day"], clean_extraction(data))
-        done += 1
-    return {"extracted": done, "failed": failed, "stopped": stopped}
+        # An empty extraction is a valid answer: mark the conversation done. Nothing is
+        # stored if a sync rewrote the conversation while the model was working.
+        stored = await store_extraction(
+            db, conv["id"], conv["day"], clean_extraction(data), version=conv["source_received"]
+        )
+        done += int(stored)
+    return {
+        "extracted": done,
+        "failed": failed,
+        "stopped": stopped,
+        "quarantined": await quarantined_extract_count(db, settings.max_enrichment_attempts),
+    }

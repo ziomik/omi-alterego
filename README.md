@@ -94,6 +94,12 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 * Do not run `sync` and `tag`/`extract` at the same time on the same database for best results; if you do, results computed from an outdated version of a conversation are discarded and redone on the next run.
 * A conversation whose enrichment fails repeatedly (`ALTEREGO_MAX_ENRICHMENT_ATTEMPTS`, default 3) is set aside so it cannot burn your daily budget; `omi-alterego tag --retry-failed` tries again.
 
+## Known limitations of memory and the graph
+
+* **Entities are merged by name** (case-insensitive). Two different people called "Marco" become one node, and their relations mix; `kg show` lists the conversations behind every entity so you can tell them apart. There is no disambiguation yet.
+* `kg invalidate` decisions are remembered and re-applied if the source conversation is re-extracted, but they match by names: renaming an entity in a new extraction starts a new relation.
+* Extraction quality depends on the model you choose; small local models make more mistakes. Nothing is inferred beyond what was said, but what was said may be wrong, joking or about someone else.
+
 ## Privacy and security
 
 * **A full local copy of your transcripts is kept.** `omi-alterego sync` mirrors every conversation, including the complete transcript text, into this project's own SQLite file (`ALTEREGO_DATABASE_PATH`). That file is **not encrypted**. It is created readable by its owner only (directory `0700`, file `0600`), but you should still protect it with disk encryption and backups you control. The bridge's own database has the same sensitivity.

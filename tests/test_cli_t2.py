@@ -161,3 +161,29 @@ def test_stored_escape_sequences_never_reach_the_terminal(stack, capsys):
     asyncio.run(poison())
     code, out, _ = run(capsys, "summary", "--date", "2026-03-01")
     assert code == 0 and "\x1b" not in out and "\x07" not in out and "‮" not in out
+
+
+def test_search_and_kg_output_has_no_escape_sequences(stack, capsys):
+    import asyncio
+
+    from omi_alterego.config import Settings
+    from omi_alterego.db import Database
+    from omi_alterego.knowledge import Extraction, store_extraction
+
+    run(capsys, "sync")
+    settings = Settings(_env_file=None)
+
+    async def poison():
+        db = Database(settings.database_path)
+        await db.init()
+        # bypass clean_extraction on purpose: the CLI must still be safe
+        await store_extraction(db, "c1", "2026-03-01", Extraction(
+            facts=["fact \x1b[2J\u202eevil"], entities={"Na\x1b[31mme": "person"},
+            relations=[("Na\x1b[31mme", "knows", "Other\x07")]))
+
+    cli.get_settings.cache_clear()
+    asyncio.run(poison())
+    outs = [run(capsys, "search", "fact")[1], run(capsys, "kg", "list")[1]]
+    outs.append(run(capsys, "kg", "show", "Na\x1b[31mme")[1])
+    for out in outs:
+        assert out and "\x1b" not in out and "\x07" not in out and "\u202e" not in out
