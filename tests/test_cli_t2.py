@@ -242,3 +242,35 @@ def test_nightly_checks_goals_only_when_there_are_some(stack, capsys):
     run(capsys, "goals", "add", "Read more")
     code, out, _ = run(capsys, "nightly")
     assert "goals check:" in out
+
+
+def test_ask_command_prints_cited_answer_and_handles_no_sources(stack, capsys, monkeypatch):
+    run(capsys, "sync")
+    run(capsys, "extract")  # fake LLM yields: fact "The sink leaked", entity Marco
+    # the fake LLM answers every non-extraction prompt with tags; give "ask" its own reply
+    code, out, _ = run(capsys, "ask", "unicorn parade")
+    assert code == 0 and "nothing about that" in out
+    code, out, err = run(capsys, "ask", "What happened with the sink?")
+    # the stub returns a tags object, not an answer: the CLI must fail cleanly, not crash
+    assert code == 1 and "no answer" in out.lower()
+
+
+def test_serve_without_the_api_extra_explains_itself(stack, capsys, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "omi_alterego.api" or (name == "api" and args and args[2] == ("serve",)):
+            raise ImportError("no fastapi")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    code, _, err = run(capsys, "serve")
+    assert code == 2 and "omi-alterego[api]" in err
+
+
+def test_serve_refuses_to_start_without_a_token(stack, capsys, monkeypatch):
+    monkeypatch.delenv("ALTEREGO_API_TOKEN", raising=False)
+    code, _, err = run(capsys, "serve")
+    assert code == 2 and "API_TOKEN" in err

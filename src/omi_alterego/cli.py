@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from . import goals as goals_mod
 from . import suggestions as sugg_mod
 from . import tasks as tasks_mod
+from .ask import ask as ask_question
 from .bridge import BridgeClient, BridgeError
 from .config import (
     ConfigError,
@@ -207,6 +208,31 @@ async def _kg(settings: Settings, args) -> int:
         print(f"  {arrow} {r['predicate']} {other}  (since {r['valid_from'] or '?'}){ended}")
     for c in ent["conversations"][:10]:
         print(f"  in: {c['day'] or '?'} {printable(c['title'] or c['conv_id'])}")
+    return 0
+
+
+async def _ask(settings: Settings, question: str) -> int:
+    async def action(db: Database, llm: LLMClient) -> int:
+        result = await ask_question(db, llm, settings, question)
+        print(printable(result.answer))
+        for c in result.citations:
+            print(f"  [{c['n']}] {c['day'] or '?'}  {printable(c['text'])}  ({c['conv_id']})")
+        if result.status == "answered" and not result.grounded:
+            print("(warning: this answer cites no source; treat it with caution)",
+                  file=sys.stderr)
+        return 0 if result.status in ("answered", "no-sources") else 1
+
+    return await _with_llm(settings, action)
+
+
+def _serve(settings: Settings) -> int:
+    try:
+        from .api import serve
+    except ImportError:
+        print("The HTTP API needs extra packages: pip install 'omi-alterego[api]'",
+              file=sys.stderr)
+        return 2
+    serve()
     return 0
 
 
@@ -427,6 +453,9 @@ def main(argv: list[str] | None = None) -> int:
     sg.add_argument("--all", action="store_true", help="include dismissed")
     sgs = sg.add_subparsers(dest="sugg_command")
     sgs.add_parser("dismiss", help="dismiss a suggestion").add_argument("id", type=int)
+    p = sub.add_parser("ask", help="ask a question about your recordings (LLM, with citations)")
+    p.add_argument("question")
+    sub.add_parser("serve", help="start the HTTP API (needs omi-alterego[api] and an API token)")
     sub.add_parser("nightly", help="sync, tag, extract, summarize (cron-friendly, idempotent)")
     args = parser.parse_args(argv)
 
@@ -460,6 +489,10 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_suggest(settings, args.force))
         if args.command == "suggestions":
             return asyncio.run(_suggestions(settings, args))
+        if args.command == "ask":
+            return asyncio.run(_ask(settings, args.question))
+        if args.command == "serve":
+            return _serve(settings)
         if args.command == "summarize":
             return asyncio.run(_summarize(settings, args.date, args.force))
         if args.command == "tags":
