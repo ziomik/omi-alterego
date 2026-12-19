@@ -2,9 +2,13 @@
 
 The optional **intelligence layer** for [omi-selfhost-bridge](https://github.com/ziomik/omi-selfhost-bridge). The bridge receives and stores what your Omi wearable records; this project reads that data through the bridge's HTTP API and adds LLM-powered features on top, with **its own database** and **no code dependency** on the bridge.
 
-> **Status: early (v0.1, work in progress).** Only the foundation exists so far: configuration, the LLM provider layer with its privacy and cost guards, and a `check` command. Enrichment, summaries, memory, goals and the rest are planned (see [Roadmap](#roadmap)) and are **not implemented yet**. Nothing here has been run against a real Omi device.
+> **Status: early (v0.1, work in progress).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, and daily summaries. Memory, the knowledge graph, goals, the approval queue and "ask" are planned (see [Roadmap](#roadmap)) and are **not implemented yet**. Nothing here has been run against a real Omi device. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
 
 ## What exists today
+
+* **Sync from the bridge**: reads new and edited conversations through the bridge's HTTP API (token auth, versioned contract checked on every run, incremental cursor that survives crashes) into this project's own SQLite file. Works without any LLM.
+* **Tags and tag cloud**: 2-4 short topic tags per conversation, cloud over the last N days.
+* **Daily summaries**: headline, overview, highlights and action items for a local day; regenerated only when that day's conversations changed.
 
 * **Provider-agnostic LLM client**: Anthropic, any OpenAI-compatible server (OpenAI, vLLM, LM Studio, …) and Ollama. Plain `httpx`, no vendor SDKs.
 * **Privacy guard**: if the LLM endpoint is not local, the program **refuses to start** until you set `ALTEREGO_ALLOW_REMOTE_LLM=true`. Transcripts are other people's speech too; sending them to a third party must be a conscious choice.
@@ -24,6 +28,19 @@ cp .env.example .env
 omi-alterego check            # validates the configuration
 pytest -q
 ```
+
+Then, with the bridge running and its token in `.env` (`ALTEREGO_BRIDGE_URL`, `ALTEREGO_BRIDGE_TOKEN`):
+
+```bash
+omi-alterego sync             # read new/edited conversations (no LLM needed)
+omi-alterego tag              # tag them (LLM)
+omi-alterego summarize        # yesterday and today (or --date YYYY-MM-DD, --force)
+omi-alterego tags --days 30   # the tag cloud
+omi-alterego summary --date 2026-03-01
+omi-alterego nightly          # sync + tag + summarize; idempotent, safe to run from cron
+```
+
+Everything is idempotent: running a command twice costs no extra LLM calls. Example cron line (daily at 23:30): `30 23 * * * cd /path/to/omi-alterego && .venv/bin/omi-alterego nightly`. The day boundary for summaries follows `ALTEREGO_TIMEZONE`.
 
 With a local model (recommended: nothing leaves your machine), put this in `.env`:
 
@@ -57,7 +74,9 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 | `ALTEREGO_LLM_API_KEY` | – | Required for `anthropic` and remote OpenAI endpoints |
 | `ALTEREGO_ALLOW_REMOTE_LLM` | `false` | Must be `true` for any non-local endpoint |
 | `ALTEREGO_MAX_LLM_CALLS_PER_DAY` | `200` | Daily budget (UTC); `0` = no calls |
-| `ALTEREGO_BRIDGE_URL` / `ALTEREGO_BRIDGE_TOKEN` | `http://127.0.0.1:8000` / – | The bridge's read API (used from the next milestone) |
+| `ALTEREGO_BRIDGE_URL` / `ALTEREGO_BRIDGE_TOKEN` | `http://127.0.0.1:8000` / – | The bridge's read API and its token |
+| `ALTEREGO_TIMEZONE` | `UTC` | IANA zone that defines "a day" (e.g. `Europe/Rome`) |
+| `ALTEREGO_LANGUAGE` | `English` | Language of tags and summaries |
 | `ALTEREGO_DATABASE_PATH` | `./data/alterego.db` | This project's own SQLite file |
 
 "Local" means a loopback address, an RFC 1918 / ULA private address, `localhost`, or a host name you list in `ALTEREGO_LOCAL_LLM_HOSTS`. Link-local addresses (such as the cloud metadata address 169.254.169.254) are never local. In docker compose, list the service name (`localhost,ollama`) only if it really resolves to your own container. A non-local endpoint must also use `https`.
@@ -67,14 +86,15 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 * Your transcripts contain other people's speech. Recording-consent laws differ by country; you are responsible for complying with them.
 * With a remote provider, transcript excerpts are sent to that provider. Read their terms. With Ollama or another local server, they are not.
 * No telemetry, no analytics. This project makes no network calls other than to the bridge you configure and the LLM endpoint you configure.
+* Only titles, overviews and (for tags) a bounded excerpt of each transcript are sent to the model, never more than `ALTEREGO_LLM_MAX_INPUT_CHARS` per call.
 * The model is treated as an untrusted component: it only returns data that the code validates; it never triggers actions on its own.
 * Voice identification (voiceprints) is deliberately **not** part of this project: it is biometric data, also of third parties.
 
 ## Roadmap
 
 - [x] Config, LLM providers, privacy/cost guards
-- [ ] Reading the bridge API (versioned contract, incremental sync)
-- [ ] Tags and daily summaries
+- [x] Reading the bridge API (versioned contract, incremental sync)
+- [x] Tags and daily summaries
 - [ ] Memory (full-text search) and a knowledge graph
 - [ ] Goals, action-item approval queue, suggestions
 - [ ] "Ask" over your own transcripts, with citations

@@ -6,3 +6,6 @@
 - Privacy guard: a non-local LLM endpoint is refused unless `ALTEREGO_ALLOW_REMOTE_LLM=true`.
 - Daily LLM call budget kept in the database; prompt-injection fence for untrusted text; tolerant JSON parsing of model output.
 - `omi-alterego check [--ping]`.
+- Bridge client with an `api_version` contract check; crash-safe incremental sync into a local mirror (`sync`).
+- LLM tags per conversation and a tag cloud (`tag`, `tags`); daily summaries (`summarize`, `summary`); `nightly` runs all of it idempotently.
+- Review fixes: provider errors carry only the HTTP status; "local" excludes link-local; remote endpoints must use https; printed URLs are redacted.
