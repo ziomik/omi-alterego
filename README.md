@@ -2,7 +2,7 @@
 
 The optional **intelligence layer** for [omi-selfhost-bridge](https://github.com/ziomik/omi-selfhost-bridge). The bridge receives and stores what your Omi wearable records; this project reads that data through the bridge's HTTP API and adds LLM-powered features on top, with **its own database** and **no code dependency** on the bridge.
 
-> **Status: early (v0.1).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, daily summaries, searchable memory, a knowledge graph, goals, an action-item approval queue, suggestions, "ask" with citations and an optional HTTP API (see [Roadmap](#roadmap) for what is still open). The ideas come from the author's personal setup, which was used daily with a real Omi pendant (firmware 3.0.19) until the device failed (battery). This repository is a clean rewrite for public use: it is tested with the simulator, a fake bridge, a mock LLM and automated tests, and has **not** been run against real hardware or a real LLM provider; the author's pendant is out of service. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
+> **Status: early (v0.2).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, daily summaries, searchable memory, a knowledge graph, goals, an action-item approval queue, suggestions, "ask" with citations and an optional HTTP API (see [Roadmap](#roadmap) for what is still open). The ideas come from the author's personal setup, which was used daily with a real Omi pendant (firmware 3.0.19) until the device failed (battery). This repository is a clean rewrite for public use: it is tested with the simulator, a fake bridge, a mock LLM and automated tests, and has **not** been run against real hardware or a real LLM provider; the author's pendant is out of service. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
 
 ## What exists today
 
@@ -233,9 +233,9 @@ The image runs as a non-root user and keeps its database in `/data`. The single-
 
 | Project | Role | Version used together |
 |---|---|---|
-| [omi-selfhost-bridge](https://github.com/ziomik/omi-selfhost-bridge) | webhooks, STT server, read API | 0.2.x (`api_version` 1) |
-| **omi-alterego** (this repo) | intelligence layer | 0.1.x |
-| [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack) | one docker-compose, one `.env`, end-to-end test | 0.1.x |
+| [omi-selfhost-bridge](https://github.com/ziomik/omi-selfhost-bridge) | webhooks, STT server, read API | 0.2.x or 0.3.x (`api_version` 1); the twin needs 0.3.x |
+| **omi-alterego** (this repo) | intelligence layer (+ optional twin) | 0.2.x |
+| [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack) | one docker-compose, one `.env`, end-to-end test | 0.2.x |
 
 Details and the contract this project relies on: [docs/compatibility.md](docs/compatibility.md).
 

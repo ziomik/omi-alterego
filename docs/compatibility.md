@@ -5,6 +5,7 @@
 | omi-alterego | needs bridge | `api_version` | tested together in |
 |---|---|---|---|
 | 0.1.x | 0.2.0 or newer | 1 | omi-selfhost-stack 0.1.x (`scripts/e2e.sh`) |
+| 0.2.x | 0.2.0 or newer; **0.3.0 or newer for the twin** (`include=segments`) | 1 | omi-selfhost-stack 0.2.x |
 
 `omi-alterego` checks the version before every sync and stops with a clear message if the bridge is older (no `api_version`) or speaks a version it does not know.
 
