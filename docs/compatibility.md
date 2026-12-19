@@ -2,9 +2,9 @@
 
 `omi-alterego` talks to `omi-selfhost-bridge` over HTTP only; there is no shared code. The only coupling is the **read-API contract**, whose version the bridge reports as `api_version` in `GET /healthz`.
 
-| omi-alterego | needs bridge | `api_version` |
-|---|---|---|
-| 0.1.x | 0.2.0 or newer | 1 |
+| omi-alterego | needs bridge | `api_version` | tested together in |
+|---|---|---|---|
+| 0.1.x | 0.2.0 or newer | 1 | omi-selfhost-stack 0.1.x (`scripts/e2e.sh`) |
 
 `omi-alterego` checks the version before every sync and stops with a clear message if the bridge is older (no `api_version`) or speaks a version it does not know.
 

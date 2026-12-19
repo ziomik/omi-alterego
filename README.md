@@ -2,7 +2,7 @@
 
 The optional **intelligence layer** for [omi-selfhost-bridge](https://github.com/ziomik/omi-selfhost-bridge). The bridge receives and stores what your Omi wearable records; this project reads that data through the bridge's HTTP API and adds LLM-powered features on top, with **its own database** and **no code dependency** on the bridge.
 
-> **Status: early (v0.1, work in progress).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, daily summaries, searchable memory, a knowledge graph, goals, an action-item approval queue and suggestions. "Ask" with citations and an optional HTTP API are included too (see [Roadmap](#roadmap)) and are **not implemented yet**. Nothing here has been run against a real Omi device. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
+> **Status: early (v0.1).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, daily summaries, searchable memory, a knowledge graph, goals, an action-item approval queue and suggestions. "Ask" with citations and an optional HTTP API are included too (see [Roadmap](#roadmap)) and are **not implemented yet**. Nothing here has been run against a real Omi device. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
 
 ## What exists today
 
@@ -106,7 +106,7 @@ curl -H "Authorization: Bearer $ALTEREGO_API_TOKEN" -H 'Content-Type: applicatio
 
 The token is accepted as `Authorization: Bearer` or `X-API-Token`, **never in the URL**. The server binds to `127.0.0.1`. **If you leave localhost, put a TLS reverse proxy in front**: the API itself speaks plain HTTP and the token would otherwise travel in clear text.
 
-`ALTEREGO_ALLOW_INSECURE_NO_API_TOKEN=true` is for local experiments only: it is refused on any non-loopback address, and in that mode the server additionally rejects requests whose `Host` is not a loopback name (DNS rebinding) and cross-origin `POST`s (a website you visit could otherwise approve tasks or change goals on your behalf). Request bodies are capped (64 KB), inputs are bounded, interactive docs and the schema route are disabled, and access logging is off.
+If a local web frontend calls the API, use the same host name in its address bar and in its requests (`127.0.0.1` or `localhost`, not a mix): the same-origin check compares them literally. `ALTEREGO_ALLOW_INSECURE_NO_API_TOKEN=true` is for local experiments only: it is refused on any non-loopback address, and in that mode the server additionally rejects requests whose `Host` is not a loopback name (DNS rebinding) and cross-origin `POST`s (a website you visit could otherwise approve tasks or change goals on your behalf). Request bodies are capped (64 KB), inputs are bounded, interactive docs and the schema route are disabled, and access logging is off.
 
 ## Configuration
 
@@ -149,7 +149,7 @@ docker run --rm --env-file .env -v alterego-data:/data -p 127.0.0.1:8800:8800 om
 docker run --rm --env-file .env -v alterego-data:/data omi-alterego omi-alterego nightly           # the nightly job
 ```
 
-The image runs as a non-root user and keeps its database in `/data`. The single-command setup of everything together (bridge, STT, this project, optional Ollama) is the job of [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack). The Dockerfile here has been built and run only as part of that stack's end-to-end test.
+The image runs as a non-root user and keeps its database in `/data`. The single-command setup of everything together (bridge, STT, this project, optional Ollama) is the job of [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack). The Dockerfile here is built and run by that stack's end-to-end test (simulator → bridge → omi-alterego, with a fake LLM); it has not been run with a real LLM provider or a real Omi device.
 
 ## Privacy and security
 
@@ -162,6 +162,16 @@ The image runs as a non-root user and keeps its database in `/data`. The single-
 * Goals, tasks and suggestions are never executed or sent anywhere: this project has no way to message anyone, change calendars, spend money or call other services on your behalf. They are lists you read.
 * The model is treated as an untrusted component: it only returns data that the code validates; it never triggers actions on its own.
 * Voice identification (voiceprints) is deliberately **not** part of this project: it is biometric data, also of third parties.
+
+## The three projects
+
+| Project | Role | Version used together |
+|---|---|---|
+| [omi-selfhost-bridge](https://github.com/ziomik/omi-selfhost-bridge) | webhooks, STT server, read API | 0.2.x (`api_version` 1) |
+| **omi-alterego** (this repo) | intelligence layer | 0.1.x |
+| [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack) | one docker-compose, one `.env`, end-to-end test | 0.1.x |
+
+Details and the contract this project relies on: [docs/compatibility.md](docs/compatibility.md).
 
 ## Roadmap
 

@@ -11,7 +11,7 @@ ruff check .
 pytest -q
 ```
 
-No API keys, GPU or running bridge are needed: tests use `httpx.MockTransport` and a mock LLM provider.
+The HTTP API tests need FastAPI, which the `dev` extra installs. No API keys, GPU or running bridge are needed: tests use `httpx.MockTransport` and a mock LLM provider.
 
 ## Guidelines
 

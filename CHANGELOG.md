@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 – unreleased
+## 0.1.0 – 2026-12-19
 - Configuration from `ALTEREGO_*` environment variables, validated at startup (fail closed).
 - Provider-agnostic LLM client: Anthropic, OpenAI-compatible (OpenAI, vLLM, …) and Ollama, plus a mock for tests. Plain `httpx`, no vendor SDKs.
 - Privacy guard: a non-local LLM endpoint is refused unless `ALTEREGO_ALLOW_REMOTE_LLM=true`.
