@@ -252,7 +252,7 @@ async def test_schema_v2_database_is_migrated_in_place(tmp_path):
     await database.init()
     await database.init()  # idempotent
     assert [c["id"] for c in await unextracted_conversations(database, 10)] == ["old"]
-    assert await database.get_meta("schema_version") == "4"
+    assert await database.get_meta("schema_version") == "5"
 
 
 # ── review findings (T3) ─────────────────────────────────────────────────────

@@ -15,12 +15,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .db import Database
+from .tasks import replace_pending_in
 from .textsafe import strip_controls
 
 ENTITY_TYPES = ("person", "place", "organization", "project", "topic", "event", "thing", "other")
 
 MAX_EPISODES = 10
 MAX_FACTS = 15
+MAX_ACTION_ITEMS = 5
 MAX_ENTITIES = 20
 MAX_RELATIONS = 30
 MAX_TEXT = 500
@@ -57,11 +59,14 @@ def _clean_predicate(value: Any) -> str:
 class Extraction:
     episodes: list[str] = field(default_factory=list)
     facts: list[str] = field(default_factory=list)
+    action_items: list[str] = field(default_factory=list)
     entities: dict[str, str] = field(default_factory=dict)  # name -> type
     relations: list[tuple[str, str, str]] = field(default_factory=list)  # (subject, pred, object)
 
     def is_empty(self) -> bool:
-        return not (self.episodes or self.facts or self.entities or self.relations)
+        return not (
+            self.episodes or self.facts or self.action_items or self.entities or self.relations
+        )
 
 
 def clean_extraction(data: dict[str, Any]) -> Extraction:
@@ -81,6 +86,7 @@ def clean_extraction(data: dict[str, Any]) -> Extraction:
 
     out.episodes = texts("episodes", MAX_EPISODES)
     out.facts = texts("facts", MAX_FACTS)
+    out.action_items = texts("action_items", MAX_ACTION_ITEMS)
 
     raw_entities = data.get("entities")
     for item in raw_entities if isinstance(raw_entities, list) else []:
@@ -139,6 +145,7 @@ async def store_extraction(
             return False
         await clear_extraction(conn, conv_id)
         now = time.time()
+        await replace_pending_in(conn, conv_id, extraction.action_items)
         for kind, items in (("episode", extraction.episodes), ("fact", extraction.facts)):
             await conn.executemany(
                 "INSERT INTO ae_facts (conv_id, kind, text, day, created_at) VALUES (?,?,?,?,?)",

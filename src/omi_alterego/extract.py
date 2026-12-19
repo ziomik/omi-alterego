@@ -8,6 +8,7 @@ from .config import Settings
 from .db import Database
 from .knowledge import (
     ENTITY_TYPES,
+    MAX_ACTION_ITEMS,
     MAX_EPISODES,
     MAX_FACTS,
     clean_extraction,
@@ -28,6 +29,8 @@ def build_prompt(conv: dict, settings: Settings, max_chars: int) -> tuple[str, s
         f"{settings.language} (keep names as spoken). Return only a JSON object with: "
         f"episodes (up to {MAX_EPISODES} short past-tense statements of things that happened), "
         f"facts (up to {MAX_FACTS} short statements that are stated to be true), "
+        f"action_items (up to {MAX_ACTION_ITEMS} things the speaker said someone should do, "
+        "phrased as short imperatives; empty if none), "
         "entities (list of {name, type}; type is one of "
         f"{', '.join(ENTITY_TYPES)}), relations (list of {{subject, predicate, object}} where "
         "subject and object are entity names and predicate is a short snake_case verb phrase "

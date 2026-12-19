@@ -13,7 +13,7 @@ from typing import Any
 
 import aiosqlite
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ae_meta (
@@ -127,6 +127,54 @@ CREATE TABLE IF NOT EXISTS ae_invalidations (
     valid_to    TEXT NOT NULL,
     PRIMARY KEY (subject_key, predicate, object_key)
 );
+
+-- Action items proposed from conversations. Nothing here is acted on automatically:
+-- a human approves or discards each one.
+CREATE TABLE IF NOT EXISTS ae_tasks (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    conv_id    TEXT NOT NULL REFERENCES ae_conversations(id) ON DELETE CASCADE,
+    text       TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending'
+               CHECK (status IN ('pending', 'approved', 'done', 'discarded')),
+    created_at REAL NOT NULL,
+    decided_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_ae_tasks_status ON ae_tasks(status);
+CREATE INDEX IF NOT EXISTS idx_ae_tasks_conv ON ae_tasks(conv_id);
+
+-- Goals are entered by you. Progress changes only when you change it; the model may
+-- attach evidence notes ("mentioned on this day") but never edits a goal.
+CREATE TABLE IF NOT EXISTS ae_goals (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    title         TEXT NOT NULL,
+    description   TEXT NOT NULL DEFAULT '',
+    target        REAL,                      -- NULL = a yes/no goal
+    current       REAL NOT NULL DEFAULT 0,
+    unit          TEXT NOT NULL DEFAULT '',
+    deadline      TEXT,
+    status        TEXT NOT NULL DEFAULT 'active'
+                  CHECK (status IN ('active', 'done', 'dropped')),
+    last_mention  TEXT,
+    created_at    REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ae_goal_notes (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id  INTEGER NOT NULL REFERENCES ae_goals(id) ON DELETE CASCADE,
+    conv_id  TEXT NOT NULL REFERENCES ae_conversations(id) ON DELETE CASCADE,
+    day      TEXT,
+    note     TEXT NOT NULL,
+    UNIQUE (goal_id, conv_id)
+);
+
+CREATE TABLE IF NOT EXISTS ae_suggestions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    text       TEXT NOT NULL,
+    category   TEXT NOT NULL DEFAULT 'general',
+    reasoning  TEXT NOT NULL DEFAULT '',
+    dismissed  INTEGER NOT NULL DEFAULT 0,
+    day        TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
 """
 
 
@@ -168,6 +216,9 @@ def _chmod(path: Path, mode: int) -> None:
 async def clear_extraction(db: aiosqlite.Connection, conv_id: str) -> None:
     """Drop what was derived from a conversation (it changed, or is being re-extracted)."""
     await db.execute("DELETE FROM ae_facts WHERE conv_id = ?", (conv_id,))
+    # Proposed (undecided) action items are derived data too; decided ones are kept.
+    await db.execute("DELETE FROM ae_tasks WHERE conv_id = ? AND status = 'pending'", (conv_id,))
+    await db.execute("DELETE FROM ae_goal_notes WHERE conv_id = ?", (conv_id,))
     await db.execute("DELETE FROM ae_relations WHERE source_conv = ?", (conv_id,))
     await db.execute("DELETE FROM ae_entity_mentions WHERE conv_id = ?", (conv_id,))
     await db.execute(
