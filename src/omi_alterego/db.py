@@ -435,6 +435,15 @@ class Database:
             data[col] = json.loads(data[col])
         return data
 
+    async def recent_summaries(self, limit: int) -> list[dict[str, Any]]:
+        async with self.connect() as db:
+            cur = await db.execute(
+                "SELECT day FROM ae_daily_summaries ORDER BY day DESC LIMIT ?",
+                (max(1, min(limit, 366)),),
+            )
+            days = [r[0] for r in await cur.fetchall()]
+        return [s for d in days if (s := await self.get_summary(d)) is not None]
+
     async def save_summary(self, day: str, summary: dict[str, Any], count: int, src: str) -> None:
         async with self.connect() as db:
             await db.execute(

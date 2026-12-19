@@ -19,7 +19,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# The HTTP API (omi-alterego serve). The command line works without it.
+api = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+]
 dev = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
     "pytest>=8",
     "pytest-asyncio>=0.23",
     "ruff>=0.4",
