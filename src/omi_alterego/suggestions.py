@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from .config import Settings
-from .db import Database
+from .db import Database, local_today
 from .llm import LLMClient, LLMError, QuotaExceeded, untrusted_block
 from .llm.client import UNTRUSTED_NOTICE
 from .textsafe import strip_controls
@@ -98,7 +98,7 @@ async def generate(
 
     Returns ``generated`` | ``already-done`` | ``nothing-to-go-on`` | ``failed`` | ``quota``.
     """
-    today = today or date.today()
+    today = today or local_today(settings)
     day = today.isoformat()
     if not force and await db.get_meta(LAST_RUN_KEY) == day:
         return "already-done"

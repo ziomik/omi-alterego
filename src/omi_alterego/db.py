@@ -8,8 +8,10 @@ import sqlite3
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import aiosqlite
 
@@ -176,6 +178,11 @@ CREATE TABLE IF NOT EXISTS ae_suggestions (
     created_at REAL NOT NULL
 );
 """
+
+
+def local_today(settings: Any) -> date:
+    """Today's date in the configured time zone (``ALTEREGO_TIMEZONE``), not the host's."""
+    return datetime.now(ZoneInfo(settings.timezone)).date()
 
 
 def utc_day(epoch: float | None = None) -> str:

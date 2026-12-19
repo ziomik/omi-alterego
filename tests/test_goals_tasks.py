@@ -258,3 +258,17 @@ async def test_suggestion_failures_and_dismissal(db, settings):
     assert sid not in [s["id"] for s in await suggestions.list_suggestions(db)]
     assert sid in [s["id"] for s in await suggestions.list_suggestions(db, True)]
     assert not await suggestions.dismiss(db, 12345)
+
+
+@pytest.mark.parametrize("tz", ["Pacific/Kiritimati", "Pacific/Pago_Pago", "UTC"])
+async def test_default_day_follows_the_configured_timezone_not_the_host(db, tmp_path, tz):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    s = Settings(_env_file=None, database_path=str(tmp_path / "tz.db"), timezone=tz)
+    await prepare_context(db)
+    assert await suggestions.generate(
+        db, LLMClient(MockProvider([GOOD]), db, s), s) == "generated"
+    expected = datetime.now(ZoneInfo(tz)).date().isoformat()
+    assert {x["day"] for x in await suggestions.list_suggestions(db)} == {expected}
+    assert await db.get_meta("last_suggestion_day") == expected

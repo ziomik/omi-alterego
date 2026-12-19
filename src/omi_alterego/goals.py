@@ -10,7 +10,7 @@ from datetime import date
 from typing import Any
 
 from .config import Settings
-from .db import Database
+from .db import Database, local_today
 from .llm import LLMClient, LLMError, QuotaExceeded, untrusted_block
 from .llm.client import UNTRUSTED_NOTICE
 from .textsafe import strip_controls
@@ -160,7 +160,7 @@ async def check_goals(
     goals = await list_goals(db, "active")
     if not goals:
         return {"status": "no-goals", "notes": 0}
-    since = ((today or date.today()).toordinal() - EVIDENCE_WINDOW_DAYS)
+    since = (today or local_today(settings)).toordinal() - EVIDENCE_WINDOW_DAYS
     lines = await _recent_statements(db, date.fromordinal(since).isoformat())
     if not lines:
         return {"status": "no-evidence", "notes": 0}
