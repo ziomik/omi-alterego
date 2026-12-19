@@ -83,6 +83,7 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 
 ## Privacy and security
 
+* **A full local copy of your transcripts is kept.** `omi-alterego sync` mirrors every conversation, including the complete transcript text, into this project's own SQLite file (`ALTEREGO_DATABASE_PATH`). That file is **not encrypted**. It is created readable by its owner only (directory `0700`, file `0600`), but you should still protect it with disk encryption and backups you control. The bridge's own database has the same sensitivity.
 * Your transcripts contain other people's speech. Recording-consent laws differ by country; you are responsible for complying with them.
 * With a remote provider, transcript excerpts are sent to that provider. Read their terms. With Ollama or another local server, they are not.
 * No telemetry, no analytics. This project makes no network calls other than to the bridge you configure and the LLM endpoint you configure.

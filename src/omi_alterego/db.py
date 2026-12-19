@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -71,13 +72,44 @@ def utc_day(epoch: float | None = None) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(time.time() if epoch is None else epoch))
 
 
+def _prepare_private_file(path: Path) -> None:
+    """Create the database directory (if new) as 0700 and the file as 0600.
+
+    The database holds full transcripts, i.e. other people's speech: it must not be
+    readable by other users of the machine.
+    """
+    parent = path.parent
+    existed = parent.exists()
+    parent.mkdir(parents=True, exist_ok=True)
+    if not existed:
+        _chmod(parent, 0o700)
+    if not path.exists():
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        os.close(fd)
+
+
+def _restrict_permissions(path: Path) -> None:
+    """Make the database and its WAL/SHM side files owner-only, even if they pre-existed."""
+    for suffix in ("", "-wal", "-shm"):
+        target = Path(str(path) + suffix)
+        if target.exists():
+            _chmod(target, 0o600)
+
+
+def _chmod(path: Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:  # e.g. a filesystem without permissions: nothing more we can do
+        pass
+
+
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path
 
     async def init(self) -> None:
         if self.path != ":memory:":
-            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            _prepare_private_file(Path(self.path))
         async with self.connect() as db:
             await db.execute("PRAGMA journal_mode=WAL")
             await db.executescript(SCHEMA)
@@ -87,6 +119,8 @@ class Database:
                 (str(SCHEMA_VERSION),),
             )
             await db.commit()
+        if self.path != ":memory:":
+            _restrict_permissions(Path(self.path))
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[aiosqlite.Connection]:
