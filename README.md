@@ -141,6 +141,16 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 * `kg invalidate` decisions are remembered and re-applied if the source conversation is re-extracted, but they match by names: renaming an entity in a new extraction starts a new relation.
 * Extraction quality depends on the model you choose; small local models make more mistakes. Nothing is inferred beyond what was said, but what was said may be wrong, joking or about someone else.
 
+## Docker
+
+```bash
+docker build -t omi-alterego .
+docker run --rm --env-file .env -v alterego-data:/data -p 127.0.0.1:8800:8800 omi-alterego          # the API
+docker run --rm --env-file .env -v alterego-data:/data omi-alterego omi-alterego nightly           # the nightly job
+```
+
+The image runs as a non-root user and keeps its database in `/data`. The single-command setup of everything together (bridge, STT, this project, optional Ollama) is the job of [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack). The Dockerfile here has been built and run only as part of that stack's end-to-end test.
+
 ## Privacy and security
 
 * **A full local copy of your transcripts is kept.** `omi-alterego sync` mirrors every conversation, including the complete transcript text, into this project's own SQLite file (`ALTEREGO_DATABASE_PATH`). That file is **not encrypted**. It is created readable by its owner only (directory `0700`, file `0600`), but you should still protect it with disk encryption and backups you control. The bridge's own database has the same sensitivity.
