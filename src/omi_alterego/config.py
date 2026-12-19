@@ -56,6 +56,10 @@ class Settings(BaseSettings):
 
     # Language the LLM should write titles, summaries, etc. in.
     language: str = "English"
+    # IANA time zone that defines "a day" for daily summaries (e.g. Europe/Rome).
+    timezone: str = "UTC"
+    sync_page_size: int = 100
+    max_tags_per_conversation: int = 4
 
     log_level: str = "INFO"
 
@@ -161,6 +165,23 @@ def validate_settings(settings: Settings) -> None:
         raise ConfigError("ALTEREGO_LLM_API_KEY is required for a remote OpenAI endpoint.")
     if settings.max_llm_calls_per_day < 0:
         raise ConfigError("ALTEREGO_MAX_LLM_CALLS_PER_DAY must be >= 0.")
+
+
+def validate_common(settings: Settings) -> None:
+    """Checks that apply whether or not an LLM is configured."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        ZoneInfo(settings.timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ConfigError(
+            f"ALTEREGO_TIMEZONE={settings.timezone!r} is not an IANA time zone."
+        ) from None
+    base = settings.bridge_url
+    if urlsplit(base).scheme not in ("http", "https") or not urlsplit(base).hostname:
+        raise ConfigError("ALTEREGO_BRIDGE_URL must be an http(s) URL.")
+    if not 1 <= settings.sync_page_size <= 500:
+        raise ConfigError("ALTEREGO_SYNC_PAGE_SIZE must be between 1 and 500.")
 
 
 @lru_cache
