@@ -73,6 +73,17 @@ class Settings(BaseSettings):
     api_max_body_bytes: int = 65_536
     ask_max_sources: int = 8
 
+    # --- the optional twin (talk to a model of yourself, built from your own words) ---
+    twin_enabled: bool = False
+    # Display name used when the twin says what it is ("I am Alex's automated twin").
+    twin_owner_name: str = ""
+    # Put in front of every twin answer. It may be changed but never emptied; the
+    # `generated_by` field of API answers is always present regardless.
+    twin_prefix: str = "[Twin] "
+    # Trust Omi's own `is_user` flag as "this is the owner" (off: only your manual labels).
+    twin_trust_is_user: bool = False
+    twin_max_history_turns: int = 6
+
     log_level: str = "INFO"
 
     # ── derived values ───────────────────────────────────────────────────────
@@ -203,6 +214,22 @@ def validate_api(settings: Settings) -> None:
             "(ALTEREGO_API_HOST=127.0.0.1): without a token anyone who can reach the port "
             "can read and change your data."
         )
+
+
+def validate_twin(settings: Settings) -> None:
+    """Checks for the opt-in twin; only called when it is enabled."""
+    prefix = settings.twin_prefix
+    if not prefix.strip() or len(prefix) > 40 or any(ord(c) < 32 or ord(c) == 127 for c in prefix):
+        raise ConfigError(
+            "ALTEREGO_TWIN_PREFIX must be 1-40 printable characters: it marks every twin "
+            "answer as automatically generated and cannot be empty."
+        )
+    if len(settings.twin_owner_name) > 60 or any(
+        ord(c) < 32 or ord(c) == 127 for c in settings.twin_owner_name
+    ):
+        raise ConfigError("ALTEREGO_TWIN_OWNER_NAME must be at most 60 printable characters.")
+    if not 0 <= settings.twin_max_history_turns <= 12:
+        raise ConfigError("ALTEREGO_TWIN_MAX_HISTORY_TURNS must be between 0 and 12.")
 
 
 def validate_common(settings: Settings) -> None:

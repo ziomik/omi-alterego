@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from .bridge import BridgeClient
 from .config import Settings
 from .db import Database
+from .twin_store import SEGMENT_CURSOR_KEY, ensure_twin_schema, store_segments
 
 CURSOR_KEY = "bridge_cursor"
 
@@ -55,3 +56,23 @@ async def sync_from_bridge(bridge: BridgeClient, db: Database, settings: Setting
             result.changed += 1
         await db.set_meta(CURSOR_KEY, repr(conv["received_at"]))
     return result
+
+
+async def sync_segments(bridge: BridgeClient, db: Database, settings: Settings) -> int:
+    """Twin only: fetch per-speaker segments for the conversations already mirrored.
+
+    Uses its own cursor and never runs ahead of the main sync position. Safe to repeat.
+    """
+    await ensure_twin_schema(db)
+    main = await db.get_meta(CURSOR_KEY)
+    if not main:
+        return 0
+    await bridge.check_contract()
+    raw = await db.get_meta(SEGMENT_CURSOR_KEY)
+    cursor = float(raw) if raw else None
+    stored = 0
+    async for item in bridge.segments_since(cursor, up_to=float(main)):
+        if await store_segments(db, item["id"], item["received_at"], item["segments"]):
+            stored += 1
+        await db.set_meta(SEGMENT_CURSOR_KEY, repr(item["received_at"]))
+    return stored

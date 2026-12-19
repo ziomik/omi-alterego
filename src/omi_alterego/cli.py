@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from . import goals as goals_mod
 from . import suggestions as sugg_mod
 from . import tasks as tasks_mod
+from . import twin_store
 from .ask import ask as ask_question
 from .bridge import BridgeClient, BridgeError
 from .config import (
@@ -21,6 +22,7 @@ from .config import (
     redact_url,
     validate_common,
     validate_settings,
+    validate_twin,
 )
 from .db import Database, utc_day
 from .extract import extract_pending
@@ -35,7 +37,7 @@ from .knowledge import (
 )
 from .llm import LLMClient, LLMError, build_provider
 from .summaries import summarize_day
-from .sync import CURSOR_KEY, sync_from_bridge
+from .sync import CURSOR_KEY, sync_from_bridge, sync_segments
 from .tags import tag_cloud, tag_pending
 from .textsafe import printable, strip_controls
 
@@ -236,6 +238,62 @@ def _serve(settings: Settings) -> int:
     return 0
 
 
+def _twin_gate(settings: Settings) -> None:
+    """Every `twin` command refuses to do anything unless the twin is enabled."""
+    if not settings.twin_enabled:
+        raise ConfigError(
+            "The twin is switched off. Set ALTEREGO_TWIN_ENABLED=true to use it "
+            "(see the README section 'The twin')."
+        )
+    validate_twin(settings)
+
+
+async def _twin_sync(settings: Settings) -> int:
+    _twin_gate(settings)
+    validate_common(settings)
+    db = await _db(settings)
+    bridge = BridgeClient(settings)
+    try:
+        n = await sync_segments(bridge, db, settings)
+    except BridgeError as exc:
+        print(f"twin sync: FAILED: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await bridge.aclose()
+    print(f"twin sync: segments stored for {n} conversation(s)")
+    return 0
+
+
+async def _twin_labels(settings: Settings, args) -> int:
+    _twin_gate(settings)
+    db = await _db(settings)
+    await twin_store.ensure_twin_schema(db)
+    cmd = args.twin_command
+    if cmd == "speakers":
+        rows = await twin_store.list_speakers(db, args.conversation, settings)
+        for r in rows:
+            role = r["role"] or ("owner (Omi is_user, trusted)" if r["effective_role"] else "-")
+            print(f"{printable(r['speaker']) or '(none)':<14} {r['segments']:4d} segments  "
+                  f"role: {role:<8}  \"{printable(r['sample'])}\"")
+        if not rows:
+            print("No segments for that conversation (run `omi-alterego twin sync`).",
+                  file=sys.stderr)
+        return 0 if rows else 1
+    if cmd == "label":
+        ok = await twin_store.set_role(db, args.conversation, args.speaker,
+                                       None if args.role == "none" else args.role)
+        print(f"label: {'ok' if ok else 'unknown conversation or speaker'}")
+        return 0 if ok else 1
+    if cmd == "label-all":
+        n = await twin_store.label_everywhere(db, args.speaker, args.role)
+        print(f"label-all: {n} conversation(s) labelled")
+        return 0
+    status = await twin_store.twin_status(db, settings)
+    for key, value in status.items():
+        print(f"{key}: {value}")
+    return 0
+
+
 async def _db(settings: Settings) -> Database:
     validate_common(settings)
     db = Database(settings.database_path)
@@ -381,6 +439,8 @@ async def _nightly(settings: Settings) -> int:
         return code
     code = await _tag(settings)
     code = await _extract(settings) or code
+    if settings.twin_enabled:
+        code = await _twin_sync(settings) or code
     if await _has_active_goals(settings):
         code = await _goals_check(settings) or code
     return await _summarize(settings, None, False) or code
@@ -456,6 +516,19 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("ask", help="ask a question about your recordings (LLM, with citations)")
     p.add_argument("question")
     sub.add_parser("serve", help="start the HTTP API (needs omi-alterego[api] and an API token)")
+    tw = sub.add_parser("twin", help="the opt-in twin (needs ALTEREGO_TWIN_ENABLED=true)")
+    tws = tw.add_subparsers(dest="twin_command", required=True)
+    tws.add_parser("sync", help="fetch per-speaker segments from the bridge (bridge >= 0.3.0)")
+    tws.add_parser("status", help="what the twin has to work with")
+    p = tws.add_parser("speakers", help="speakers of a conversation, to decide who is you")
+    p.add_argument("conversation")
+    p = tws.add_parser("label", help="say whether a speaker of a conversation is you")
+    p.add_argument("conversation")
+    p.add_argument("speaker")
+    p.add_argument("role", choices=["owner", "other", "none"])
+    p = tws.add_parser("label-all", help="label a speaker name wherever it has no label yet")
+    p.add_argument("speaker")
+    p.add_argument("role", choices=["owner", "other"])
     sub.add_parser("nightly", help="sync, tag, extract, summarize (cron-friendly, idempotent)")
     args = parser.parse_args(argv)
 
@@ -493,6 +566,10 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_ask(settings, args.question))
         if args.command == "serve":
             return _serve(settings)
+        if args.command == "twin":
+            if args.twin_command == "sync":
+                return asyncio.run(_twin_sync(settings))
+            return asyncio.run(_twin_labels(settings, args))
         if args.command == "summarize":
             return asyncio.run(_summarize(settings, args.date, args.force))
         if args.command == "tags":

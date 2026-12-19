@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.0 – unreleased
+- Opt-in **twin** (off by default): per-speaker segment sync (`twin sync`, needs bridge 0.3.0), textual who-is-who labels (`twin speakers|label|label-all|status`, `/v1/twin/*`), owner-only selection of segments. No biometrics; Omi's `is_user` is ignored unless enabled.
+
 ## 0.1.0 – 2026-12-19
 - Configuration from `ALTEREGO_*` environment variables, validated at startup (fail closed).
 - Provider-agnostic LLM client: Anthropic, OpenAI-compatible (OpenAI, vLLM, …) and Ollama, plus a mock for tests. Plain `httpx`, no vendor SDKs.

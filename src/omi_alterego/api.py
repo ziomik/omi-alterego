@@ -28,7 +28,14 @@ from . import goals as goals_mod
 from . import suggestions as sugg_mod
 from . import tasks as tasks_mod
 from .ask import MAX_QUESTION, ask
-from .config import Settings, get_settings, validate_api, validate_common, validate_settings
+from .config import (
+    Settings,
+    get_settings,
+    validate_api,
+    validate_common,
+    validate_settings,
+    validate_twin,
+)
 from .db import Database
 from .knowledge import entity_graph, entity_salience, find_entities, search_memory
 from .llm import LLMClient, build_provider
@@ -322,6 +329,11 @@ def create_app(settings: Settings | None = None, *, llm: LLMClient | None = None
         return {"answer": result.answer, "grounded": result.grounded,
                 "citations": result.citations, "status": result.status}
 
+    if settings.twin_enabled:
+        validate_twin(settings)
+        from .twin_api import build_twin_router
+
+        router.include_router(build_twin_router(db, settings, require_auth))
     app.include_router(router)
     return app
 

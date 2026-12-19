@@ -60,6 +60,37 @@ def normalize_conversation(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+MAX_SEGMENTS_PER_CONVERSATION = 5_000
+MAX_SEGMENT_TEXT = 20_000
+
+
+def _finite(value: Any) -> float | None:
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return float(value) if ok else None
+
+
+def normalize_segments(raw: Any) -> list[dict[str, Any]]:
+    """Coerce the bridge's per-speaker segments into plain, bounded values."""
+    out: list[dict[str, Any]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        text = _text(item.get("text"), MAX_SEGMENT_TEXT).strip()
+        if not text:
+            continue
+        flag = item.get("is_user")
+        out.append({
+            "text": text,
+            "speaker": _text(item.get("speaker"), 100),
+            "is_user": flag if isinstance(flag, bool) else None,
+            "start": _finite(item.get("start")),
+            "end": _finite(item.get("end")),
+        })
+        if len(out) >= MAX_SEGMENTS_PER_CONVERSATION:
+            break
+    return out
+
+
 class BridgeClient:
     def __init__(self, settings: Settings, *, client: httpx.AsyncClient | None = None) -> None:
         self.base_url = settings.bridge_url.rstrip("/")
@@ -134,4 +165,44 @@ class BridgeClient:
                 cursor = conv["received_at"]
                 yield conv
             if len(page) < self._page_size:
+                return
+
+    async def segments_since(
+        self, cursor: float | None, *, up_to: float | None = None
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield ``{id, received_at, segments}`` for conversations written after ``cursor``.
+
+        Needs a bridge that supports ``include=segments`` (omi-selfhost-bridge 0.3.0+).
+        Stops after ``up_to`` (the main sync position) so segments never run ahead of the
+        mirrored conversations.
+        """
+        page_size = min(self._page_size, 50)
+        while True:
+            params: dict[str, Any] = {
+                "order": "updated_asc", "include": "segments,received_at", "limit": page_size}
+            if cursor is not None:
+                params["updated_since"] = repr(cursor)
+            try:
+                page = await self._get("/api/conversations", params)
+            except ContractError:
+                raise ContractError(
+                    "The bridge does not serve speaker segments: the twin needs "
+                    "omi-selfhost-bridge 0.3.0 or newer"
+                ) from None
+            if not isinstance(page, list):
+                raise BridgeError("The bridge returned an unexpected list shape")
+            if not page:
+                return
+            for row in page:
+                if not isinstance(row, dict):
+                    raise BridgeError("The bridge returned an unexpected row shape")
+                conv = normalize_conversation(row)
+                if cursor is not None and conv["received_at"] <= cursor:
+                    raise BridgeError("The bridge ignored updated_since (cursor did not advance)")
+                cursor = conv["received_at"]
+                if up_to is not None and cursor > up_to:
+                    return
+                yield {"id": conv["id"], "received_at": cursor,
+                       "segments": normalize_segments(row.get("transcript_segments"))}
+            if len(page) < page_size:
                 return

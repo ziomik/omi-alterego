@@ -15,8 +15,9 @@ TOKEN = "bridge-token"
 
 
 class FakeBridge:
-    def __init__(self, api_version: int | None = 1) -> None:
+    def __init__(self, api_version: int | None = 1, *, segments_supported: bool = True) -> None:
         self.api_version = api_version
+        self.segments_supported = segments_supported
         self.rows: dict[str, dict] = {}
         self.clock = 1000.0
         self.requests: list[httpx.Request] = []
@@ -49,11 +50,17 @@ class FakeBridge:
             if "updated_since" in q:
                 rows = [r for r in rows if r["received_at"] > float(q["updated_since"])]
             include = set(filter(None, q.get("include", "").split(",")))
+            if "segments" in include and not self.segments_supported:
+                return httpx.Response(422, json={"detail": "Unknown include value(s): segments"})
             out = []
             for r in rows[: int(q.get("limit", 50))]:
-                item = {k: v for k, v in r.items() if k not in ("transcript_text", "received_at")}
+                item = {k: v for k, v in r.items()
+                        if k not in ("transcript_text", "received_at", "segments")}
+                item.pop("segments", None)
                 if "transcript" in include:
                     item["transcript_text"] = r["transcript_text"]
+                if "segments" in include:
+                    item["transcript_segments"] = r.get("segments", [])
                 if "received_at" in include or q.get("order") == "updated_asc":
                     item["received_at"] = r["received_at"]
                 out.append(item)

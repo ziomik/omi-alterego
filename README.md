@@ -82,6 +82,37 @@ ALTEREGO_LLM_API_KEY=<your key>        # only ever in .env or the environment
 ALTEREGO_ALLOW_REMOTE_LLM=true         # "my transcript text may be sent to this provider"
 ```
 
+## The twin (optional, off by default)
+
+> **Your twin speaks as you, from your own data.** Nothing about any person is built in: no name, no style, no facts, no persona. A twin only exists once *you* turn it on, tell it which speaker in your recordings is you, and let it learn from **your own words**.
+
+The twin is a model of yourself that you can talk to ("talk to your twin"): it answers in the first person, in your style, grounded in what you actually said and in your memory, knowledge graph and goals, with sources, and it says so when it does not know. It is **not** a way to speak for you to other people, and it never builds a profile of anyone but you. Everything below is switched off unless `ALTEREGO_TWIN_ENABLED=true`; when off, the twin routes do not exist (404), the `twin` commands refuse to run, and no model call is ever made for it.
+
+What the twin is built from, step by step (the example user is the fictional "Alex"):
+
+1. **Segments.** `omi-alterego twin sync` fetches per-speaker segments from the bridge (needs omi-selfhost-bridge 0.3.0 or newer).
+2. **Who is Alex.** There is no voice recognition and there never will be (that would be biometric data, also of other people). You say which speaker is you, by text:
+   ```bash
+   omi-alterego twin speakers <conversation-id>          # speakers, how much they said, a short sample
+   omi-alterego twin label <conversation-id> SPEAKER_00 owner
+   omi-alterego twin label-all SPEAKER_00 owner          # same speaker name everywhere it is not labelled yet
+   omi-alterego twin status
+   ```
+   Omi's own `is_user` flag is **ignored** unless you set `ALTEREGO_TWIN_TRUST_IS_USER=true`; your explicit labels always win. Speakers you label `other`, and every unlabelled speaker, never contribute to anything the twin learns.
+3. Profile and chat come in the following steps of this README as they land.
+
+Settings (all optional):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ALTEREGO_TWIN_ENABLED` | `false` | Master switch |
+| `ALTEREGO_TWIN_OWNER_NAME` | – | How the twin refers to you when it says what it is ("Alex's automated twin") |
+| `ALTEREGO_TWIN_PREFIX` | `[Twin] ` | Put in front of every twin answer; can be changed, never emptied |
+| `ALTEREGO_TWIN_TRUST_IS_USER` | `false` | Treat Omi's `is_user` flag as "this is me" when you have not labelled the speaker |
+| `ALTEREGO_TWIN_MAX_HISTORY_TURNS` | `6` | Dialogue turns the chat remembers |
+
+**Consent.** The twin learns from words *you* said. Conversations also contain other people's speech: that stays in the mirror like any other transcript, but it is never used to describe those people. Recording other people has legal obligations in many countries; they are yours.
+
 ## HTTP API (optional)
 
 ```bash
