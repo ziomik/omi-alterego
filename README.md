@@ -10,7 +10,7 @@ The optional **intelligence layer** for [omi-selfhost-bridge](https://github.com
 * **Privacy guard**: if the LLM endpoint is not local, the program **refuses to start** until you set `ALTEREGO_ALLOW_REMOTE_LLM=true`. Transcripts are other people's speech too; sending them to a third party must be a conscious choice.
 * **Cost guard**: a hard daily budget of LLM calls (`ALTEREGO_MAX_LLM_CALLS_PER_DAY`, default 200, counted in the database before each call).
 * **Prompt-injection hygiene**: transcript text is fenced as untrusted data; model output is parsed tolerantly and never trusted.
-* **Secrets**: keys come only from the environment, are never logged, and do not appear in `repr()` or error messages.
+* **Secrets**: keys come only from the environment, are never logged, and do not appear in `repr()` or error messages (errors carry only the HTTP status; nothing from the server's reply is copied into them). URLs printed by `check` have user info and query strings removed.
 
 ## Quick start
 
@@ -60,7 +60,7 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 | `ALTEREGO_BRIDGE_URL` / `ALTEREGO_BRIDGE_TOKEN` | `http://127.0.0.1:8000` / – | The bridge's read API (used from the next milestone) |
 | `ALTEREGO_DATABASE_PATH` | `./data/alterego.db` | This project's own SQLite file |
 
-"Local" means a loopback address, a private IP, `localhost`, or a host name listed in `ALTEREGO_LOCAL_LLM_HOSTS` (default includes `ollama`, the usual docker-compose service name).
+"Local" means a loopback address, an RFC 1918 / ULA private address, `localhost`, or a host name you list in `ALTEREGO_LOCAL_LLM_HOSTS`. Link-local addresses (such as the cloud metadata address 169.254.169.254) are never local. In docker compose, list the service name (`localhost,ollama`) only if it really resolves to your own container. A non-local endpoint must also use `https`.
 
 ## Privacy and security
 

@@ -45,9 +45,10 @@ class Settings(BaseSettings):
     # Transcripts leave your machine when the provider is remote. Must be set
     # explicitly (see README "Privacy").
     allow_remote_llm: bool = False
-    # Host names treated as "local" in addition to loopback and private IPs
-    # (e.g. the ``ollama`` service name in docker compose).
-    local_llm_hosts: str = "localhost,ollama"
+    # Host names treated as "local" in addition to loopback, RFC 1918 and ULA addresses.
+    # Add the docker-compose service name here (``localhost,ollama``) only if that name
+    # really resolves to your own container.
+    local_llm_hosts: str = "localhost"
     max_llm_calls_per_day: int = 200  # 0 = no LLM calls at all
     llm_timeout_seconds: float = 120.0
     llm_max_output_tokens: int = 1024
@@ -83,7 +84,18 @@ class Settings(BaseSettings):
         return self.llm_provider != "none"
 
 
+_LOCAL_NETWORKS = [
+    ipaddress.ip_network(n)
+    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+]
+
+
 def _is_local_host(host: str, local_names: set[str]) -> bool:
+    """Loopback, RFC 1918 / ULA addresses and explicitly listed names.
+
+    Deliberately NOT local: link-local (169.254.0.0/16 includes the cloud metadata
+    address), the unspecified address, carrier-grade NAT, and anything else.
+    """
     if not host:
         return False
     if host in local_names:
@@ -92,7 +104,26 @@ def _is_local_host(host: str, local_names: set[str]) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return ip.is_loopback or ip.is_private
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or any(ip in net for net in _LOCAL_NETWORKS)
+
+
+def redact_url(url: str) -> str:
+    """Drop user info, query string and fragment (they may hold credentials)."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host + (f":{parts.port}" if _safe_port(parts) else "")
+    return f"{parts.scheme}://{netloc}{parts.path}" if parts.scheme and host else "(invalid URL)"
+
+
+def _safe_port(parts) -> int | None:
+    try:
+        return parts.port
+    except ValueError:
+        return None
 
 
 def validate_settings(settings: Settings) -> None:
@@ -118,6 +149,11 @@ def validate_settings(settings: Settings) -> None:
             "The LLM endpoint is not local, so transcript text would leave your machine. "
             "Use a local model (provider 'ollama'), or acknowledge it explicitly with "
             "ALTEREGO_ALLOW_REMOTE_LLM=true."
+        )
+    if remote and urlsplit(base).scheme != "https":
+        raise ConfigError(
+            "A non-local LLM endpoint must use https: your key and transcript text "
+            "would otherwise travel in clear text."
         )
     if provider == "anthropic" and not settings.llm_api_key.get_secret_value():
         raise ConfigError("ALTEREGO_LLM_API_KEY is required for the anthropic provider.")
