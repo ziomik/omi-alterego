@@ -2,12 +2,14 @@
 
 The optional **intelligence layer** for [omi-selfhost-bridge](https://github.com/ziomik/omi-selfhost-bridge). The bridge receives and stores what your Omi wearable records; this project reads that data through the bridge's HTTP API and adds LLM-powered features on top, with **its own database** and **no code dependency** on the bridge.
 
-> **Status: early (v0.1, work in progress).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, and daily summaries. Memory, the knowledge graph, goals, the approval queue and "ask" are planned (see [Roadmap](#roadmap)) and are **not implemented yet**. Nothing here has been run against a real Omi device. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
+> **Status: early (v0.1, work in progress).** Implemented: configuration, the LLM provider layer with its privacy and cost guards, incremental sync from the bridge, tags and a tag cloud, daily summaries, searchable memory and a knowledge graph. Goals, the approval queue, an HTTP API and "ask" are planned (see [Roadmap](#roadmap)) and are **not implemented yet**. Nothing here has been run against a real Omi device. Requires `omi-selfhost-bridge` 0.2.0 or newer ([compatibility](docs/compatibility.md)).
 
 ## What exists today
 
 * **Sync from the bridge**: reads new and edited conversations through the bridge's HTTP API (token auth, versioned contract checked on every run, incremental cursor that survives crashes) into this project's own SQLite file. Works without any LLM.
 * **Tags and tag cloud**: 2-4 short topic tags per conversation, cloud over the last N days.
+* **Memory**: short "episode" and "fact" statements extracted from each conversation, searchable with SQLite full-text search (accent- and case-insensitive), each traced back to its conversation.
+* **Knowledge graph**: entities (person, place, organization, project, topic, event, thing) and typed relations such as `works_on`, with a validity period you can end (`kg invalidate`). Tags that name a known entity rank higher in the tag cloud.
 * **Daily summaries**: headline, overview, highlights and action items for a local day; regenerated only when that day's conversations changed.
 
 * **Provider-agnostic LLM client**: Anthropic, any OpenAI-compatible server (OpenAI, vLLM, LM Studio, …) and Ollama. Plain `httpx`, no vendor SDKs.
@@ -35,9 +37,14 @@ Then, with the bridge running and its token in `.env` (`ALTEREGO_BRIDGE_URL`, `A
 omi-alterego sync             # read new/edited conversations (no LLM needed)
 omi-alterego tag              # tag them (LLM)
 omi-alterego summarize        # yesterday and today (or --date YYYY-MM-DD, --force)
+omi-alterego extract          # memory statements + graph facts (LLM)
+omi-alterego search "plumber" # full-text search over what was extracted
+omi-alterego kg list          # entities, most mentioned first (kg list mar --type person)
+omi-alterego kg show Marco    # one entity with its relations (--all includes ended ones)
+omi-alterego kg invalidate Marco works_on "Project X" --date 2026-06-30
 omi-alterego tags --days 30   # the tag cloud
 omi-alterego summary --date 2026-03-01
-omi-alterego nightly          # sync + tag + summarize; idempotent, safe to run from cron
+omi-alterego nightly          # sync + tag + extract + summarize; idempotent, safe to run from cron
 ```
 
 Everything is idempotent: running a command twice costs no extra LLM calls. Example cron line (daily at 23:30): `30 23 * * * cd /path/to/omi-alterego && .venv/bin/omi-alterego nightly`. The day boundary for summaries follows `ALTEREGO_TIMEZONE`.
@@ -94,6 +101,7 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 * With a remote provider, transcript excerpts are sent to that provider. Read their terms. With Ollama or another local server, they are not.
 * No telemetry, no analytics. This project makes no network calls other than to the bridge you configure and the LLM endpoint you configure.
 * Only titles, overviews and (for tags) a bounded excerpt of each transcript are sent to the model, never more than `ALTEREGO_LLM_MAX_INPUT_CHARS` per call.
+* Memory and the graph hold statements *about people* (including third parties) derived from recordings. They are stored only in your own SQLite file, every statement points to the conversation it came from, and everything derived from a conversation is rebuilt or removed when that conversation changes. Only what the conversation actually says is extracted; there is no inference or profiling.
 * The model is treated as an untrusted component: it only returns data that the code validates; it never triggers actions on its own.
 * Voice identification (voiceprints) is deliberately **not** part of this project: it is biometric data, also of third parties.
 
@@ -102,7 +110,7 @@ All variables are listed with comments in [`.env.example`](.env.example). Withou
 - [x] Config, LLM providers, privacy/cost guards
 - [x] Reading the bridge API (versioned contract, incremental sync)
 - [x] Tags and daily summaries
-- [ ] Memory (full-text search) and a knowledge graph
+- [x] Memory (full-text search) and a knowledge graph
 - [ ] Goals, action-item approval queue, suggestions
 - [ ] "Ask" over your own transcripts, with citations
 - [ ] `omi-selfhost-stack`: one docker-compose for bridge + STT + this project (+ Ollama), with an end-to-end test

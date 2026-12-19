@@ -8,4 +8,5 @@
 - `omi-alterego check [--ping]`.
 - Bridge client with an `api_version` contract check; crash-safe incremental sync into a local mirror (`sync`).
 - LLM tags per conversation and a tag cloud (`tag`, `tags`); daily summaries (`summarize`, `summary`); `nightly` runs all of it idempotently.
+- Memory (episodes/facts, SQLite FTS5 search) and a knowledge graph with relation validity, extracted by the LLM, idempotent and rebuilt when a conversation changes (`extract`, `search`, `kg`); tag cloud uses entity mentions as salience. Schema v3 (v2 databases migrate in place).
 - Review fixes: provider errors carry only the HTTP status; "local" excludes link-local; remote endpoints must use https; printed URLs are redacted.
