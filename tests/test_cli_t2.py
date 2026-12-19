@@ -187,3 +187,58 @@ def test_search_and_kg_output_has_no_escape_sequences(stack, capsys):
     outs.append(run(capsys, "kg", "show", "Na\x1b[31mme")[1])
     for out in outs:
         assert out and "\x1b" not in out and "\x07" not in out and "\u202e" not in out
+
+
+def test_tasks_goals_and_suggestions_commands(stack, capsys):
+    run(capsys, "sync")
+    code, out, _ = run(capsys, "goals", "add", "Run 200 km", "--target", "200", "--unit", "km",
+                       "--deadline", "2026-06-30")
+    assert code == 0 and "goal 1 added" in out
+    code, _, err = run(capsys, "goals", "add", "bad", "--target", "-5")
+    assert code == 2 and "positive" in err
+    code, out, _ = run(capsys, "goals", "progress", "1", "50")
+    assert code == 0 and "updated" in out
+    code, out, _ = run(capsys, "goals", "list")
+    assert "50/200 km" in out and "due 2026-06-30" in out
+    code, out, _ = run(capsys, "goals", "progress", "99", "1")
+    assert code == 1
+
+    run(capsys, "extract")  # the fake LLM returns no action items; seed one directly
+    import asyncio
+
+    from omi_alterego.config import Settings
+    from omi_alterego.db import Database
+    from omi_alterego.knowledge import clean_extraction, store_extraction
+
+    async def seed():
+        db = Database(Settings(_env_file=None).database_path)
+        await db.init()
+        await store_extraction(db, "c1", "2026-03-01", clean_extraction(
+            {"action_items": ["Pay the plumber"], "facts": ["Ran 10 km"]}))
+
+    cli.get_settings.cache_clear()
+    asyncio.run(seed())
+    code, out, _ = run(capsys, "tasks")
+    assert code == 0 and "[pending]  Pay the plumber" in out
+    code, out, _ = run(capsys, "tasks", "approve", "1")
+    assert code == 0
+    code, out, _ = run(capsys, "tasks", "--status", "approved")
+    assert "Pay the plumber" in out
+    code, out, _ = run(capsys, "tasks", "done", "1")
+    code, out, _ = run(capsys, "tasks", "approve", "1")
+    assert code == 1 and "not changed" in out
+
+    code, out, _ = run(capsys, "suggest")
+    assert code == 0 and "suggest:" in out
+    code, out, _ = run(capsys, "goals", "done", "1")
+    assert code == 0
+    code, out, _ = run(capsys, "suggestions")
+    assert code == 0
+
+
+def test_nightly_checks_goals_only_when_there_are_some(stack, capsys):
+    code, out, _ = run(capsys, "nightly")
+    assert "goals check" not in out
+    run(capsys, "goals", "add", "Read more")
+    code, out, _ = run(capsys, "nightly")
+    assert "goals check:" in out
