@@ -105,8 +105,9 @@ def test_fts_query_quotes_every_word():
 
 
 async def test_accent_insensitive_search(db, settings):
-    await stored(db, settings, data={"facts": ["Ho incontrato Renée a Lisbona città"]})
-    assert len(await search_memory(db, "renee citta")) == 1
+    await stored(db, settings, data={"facts": ["Alex met Zoë at the café in Springfield"]})
+    assert len(await search_memory(db, "zoe cafe")) == 1
+    assert len(await search_memory(db, "ZOË CAFÉ")) == 1
 
 
 async def test_graph_entities_relations_and_mentions(db, settings):
