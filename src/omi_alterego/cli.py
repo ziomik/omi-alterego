@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from . import goals as goals_mod
 from . import suggestions as sugg_mod
 from . import tasks as tasks_mod
-from . import twin_profile, twin_store
+from . import twin_chat, twin_profile, twin_store
 from .ask import ask as ask_question
 from .bridge import BridgeClient, BridgeError
 from .config import (
@@ -299,6 +299,38 @@ async def _twin_labels(settings: Settings, args) -> int:
     return 0
 
 
+def _show_twin(result: twin_chat.TwinAnswer) -> None:
+    print(printable(result.answer))
+    for c in result.citations:
+        print(f"    [{c['n']}] {c['day'] or '?'} ({c['kind']}) {printable(c['text'])}")
+
+
+async def _twin_talk(settings: Settings, args) -> int:
+    _twin_gate(settings)
+
+    async def action(db: Database, llm: LLMClient) -> int:
+        await twin_store.ensure_twin_schema(db)
+        if args.twin_command == "ask":
+            result = await twin_chat.talk(db, llm, settings, args.message)
+            _show_twin(result)
+            return 0 if result.status not in ("failed", "quota") else 1
+        history: list[dict[str, str]] = []
+        print(f"{settings.twin_prefix}{twin_chat.identity_statement(settings)} "
+              "Empty line or Ctrl-D to leave.")
+        while True:
+            try:
+                line = input("you> ").strip()
+            except EOFError:
+                return 0
+            if not line:
+                return 0
+            result = await twin_chat.talk(db, llm, settings, line, history)
+            _show_twin(result)
+            history += [{"role": "user", "text": line}, {"role": "twin", "text": result.text}]
+
+    return await _with_llm(settings, action)
+
+
 async def _twin_profile(settings: Settings, args) -> int:
     _twin_gate(settings)
     cmd = args.profile_command
@@ -579,6 +611,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("role", choices=["owner", "other"])
     p.add_argument("--only-conversations", nargs="+", metavar="ID",
                    help="restrict to these conversations (required for SPEAKER_nn style names)")
+    p = tws.add_parser("ask", help="one question to your twin (LLM)")
+    p.add_argument("message")
+    tws.add_parser("chat", help="talk to your twin interactively (LLM)")
     pf = tws.add_parser("profile", help="what the twin knows about you: view, edit, delete")
     pfs = pf.add_subparsers(dest="profile_command", required=True)
     p = pfs.add_parser("show", help="list profile items with their evidence")
@@ -637,6 +672,8 @@ def main(argv: list[str] | None = None) -> int:
                 return asyncio.run(_twin_sync(settings))
             if args.twin_command == "profile":
                 return asyncio.run(_twin_profile(settings, args))
+            if args.twin_command in ("ask", "chat"):
+                return asyncio.run(_twin_talk(settings, args))
             return asyncio.run(_twin_labels(settings, args))
         if args.command == "summarize":
             return asyncio.run(_summarize(settings, args.date, args.force))

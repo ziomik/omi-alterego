@@ -109,7 +109,32 @@ What the twin is built from, step by step (the example user is the fictional "Al
    omi-alterego twin profile delete 5                      # a deleted item does not come back on rebuild
    omi-alterego twin profile clear --yes                   # delete everything
    ```
-4. Chat comes in the following steps of this README as they land.
+4. **Talk to your twin.**
+   ```bash
+   omi-alterego twin ask "What did I decide about the release?"
+   omi-alterego twin chat                                   # interactive; empty line to leave
+   curl -H "Authorization: Bearer $ALTEREGO_API_TOKEN" -H 'Content-Type: application/json' \
+        -d '{"message": "Do you run every morning?"}' http://127.0.0.1:8800/v1/twin/chat
+   ```
+   The twin answers in the first person, in the way your own sentences and style notes show, **using only numbered sources**: your memory (what was extracted from your recordings), the profile items related to the question, and your goals. Every answer has `generated_by: "twin"` and starts with the prefix (default `[Twin] `). If the sources do not contain the answer it says it does not know; an answer that cites no real source is **discarded** and replaced by "I'm not sure". With nothing relevant to go on, no model call is made at all. Asked "are you human / a bot / an AI?" (English or Italian) it answers, without the model, that it is an automated twin, and an answer in which the model claims to be human is replaced by that statement.
+
+   Example (invented user "Alex"):
+   ```text
+   $ omi-alterego twin ask "Do you run in the morning?"
+   [Twin] Yes, I run every morning before breakfast [1].
+       [1] 2026-03-01 (memory) I run every morning before breakfast
+   $ omi-alterego twin ask "What is your favourite opera?"
+   [Twin] I don't have anything about that.
+   ```
+
+### What the twin is, and what it is not
+
+* **It is** a convenience for you: a way to query and hear back your own recordings in your own voice, with sources.
+* **It is not you.** It can be wrong, it only knows what was recorded, and it says it is automated.
+* **It never speaks for you to other people.** There is no connector to any messaging service and no way for this program to send anything anywhere; the chat is available only to whoever holds your API token or your terminal. Do not paste its answers to others as if you had written them.
+* **It never profiles anyone else.** The profile is built from your sentences only, the model is told never to describe or judge other people (it may repeat, with the source, what the sources say they said or did), and items naming other known people are dropped. No voice cloning, no voice recognition, no biometrics.
+* **No medical, legal or financial instructions**: on those topics it only repeats what you said.
+* **Privacy.** Everything stays in your own database. With a remote LLM provider, excerpts of your sentences, memory and profile are sent to that provider for each answer (you must have acknowledged this with `ALTEREGO_ALLOW_REMOTE_LLM=true`). A local model keeps everything on your machine.
 
 Settings (all optional):
 

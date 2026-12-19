@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from . import twin_profile, twin_store
+from . import twin_chat, twin_profile, twin_store
 from .config import Settings
 from .db import Database
 
@@ -21,6 +21,16 @@ class RoleIn(BaseModel):
 class ItemIn(BaseModel):
     section: str = Field(pattern="^(style|topics|opinions|facts|habits)$")
     text: str = Field(min_length=1, max_length=twin_profile.MAX_ITEM_TEXT)
+
+
+class TurnIn(BaseModel):
+    role: str = Field(pattern="^(user|twin)$")
+    text: str = Field(max_length=500)
+
+
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=500)
+    history: list[TurnIn] = Field(default_factory=list, max_length=24)
 
 
 class ItemEdit(BaseModel):
@@ -99,5 +109,21 @@ def build_twin_router(
         if result["status"] == "failed":
             raise HTTPException(status_code=502, detail="The model could not build the profile")
         return result
+
+    # ── talk to the twin ────────────────────────────────────────────────────
+
+    @router.post("/chat")
+    async def chat(body: ChatIn) -> dict[str, Any]:
+        llm = get_llm() if get_llm else None
+        if llm is None:
+            raise HTTPException(status_code=409, detail="No LLM is configured")
+        await twin_store.ensure_twin_schema(db)
+        result = await twin_chat.talk(
+            db, llm, settings, body.message, [t.model_dump() for t in body.history])
+        if result.status == "quota":
+            raise HTTPException(status_code=429, detail=result.answer)
+        if result.status == "failed":
+            raise HTTPException(status_code=502, detail=result.answer)
+        return result.as_dict()
 
     return router
