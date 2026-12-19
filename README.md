@@ -1,0 +1,85 @@
+# omi-alterego
+
+The optional **intelligence layer** for [omi-selfhost-bridge](https://github.com/ziomik/omi-selfhost-bridge). The bridge receives and stores what your Omi wearable records; this project reads that data through the bridge's HTTP API and adds LLM-powered features on top, with **its own database** and **no code dependency** on the bridge.
+
+> **Status: early (v0.1, work in progress).** Only the foundation exists so far: configuration, the LLM provider layer with its privacy and cost guards, and a `check` command. Enrichment, summaries, memory, goals and the rest are planned (see [Roadmap](#roadmap)) and are **not implemented yet**. Nothing here has been run against a real Omi device.
+
+## What exists today
+
+* **Provider-agnostic LLM client**: Anthropic, any OpenAI-compatible server (OpenAI, vLLM, LM Studio, …) and Ollama. Plain `httpx`, no vendor SDKs.
+* **Privacy guard**: if the LLM endpoint is not local, the program **refuses to start** until you set `ALTEREGO_ALLOW_REMOTE_LLM=true`. Transcripts are other people's speech too; sending them to a third party must be a conscious choice.
+* **Cost guard**: a hard daily budget of LLM calls (`ALTEREGO_MAX_LLM_CALLS_PER_DAY`, default 200, counted in the database before each call).
+* **Prompt-injection hygiene**: transcript text is fenced as untrusted data; model output is parsed tolerantly and never trusted.
+* **Secrets**: keys come only from the environment, are never logged, and do not appear in `repr()` or error messages.
+
+## Quick start
+
+Requires Python 3.10+.
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env
+
+omi-alterego check            # validates the configuration
+pytest -q
+```
+
+With a local model (recommended: nothing leaves your machine), put this in `.env`:
+
+```bash
+ALTEREGO_LLM_PROVIDER=ollama
+ALTEREGO_LLM_MODEL=<a model you have pulled in Ollama>
+```
+
+```bash
+omi-alterego check --ping     # one tiny call to confirm the model answers
+```
+
+A remote provider needs an explicit acknowledgement:
+
+```bash
+ALTEREGO_LLM_PROVIDER=anthropic
+ALTEREGO_LLM_MODEL=<model name>
+ALTEREGO_LLM_API_KEY=<your key>        # only ever in .env or the environment
+ALTEREGO_ALLOW_REMOTE_LLM=true         # "my transcript text may be sent to this provider"
+```
+
+## Configuration
+
+All variables are listed with comments in [`.env.example`](.env.example). Without any LLM provider configured the program does nothing that needs a model.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ALTEREGO_LLM_PROVIDER` | `none` | `none`, `ollama`, `openai` or `anthropic` |
+| `ALTEREGO_LLM_MODEL` | – | Model name (required with a provider) |
+| `ALTEREGO_LLM_BASE_URL` | provider default | Endpoint; `http(s)` only |
+| `ALTEREGO_LLM_API_KEY` | – | Required for `anthropic` and remote OpenAI endpoints |
+| `ALTEREGO_ALLOW_REMOTE_LLM` | `false` | Must be `true` for any non-local endpoint |
+| `ALTEREGO_MAX_LLM_CALLS_PER_DAY` | `200` | Daily budget (UTC); `0` = no calls |
+| `ALTEREGO_BRIDGE_URL` / `ALTEREGO_BRIDGE_TOKEN` | `http://127.0.0.1:8000` / – | The bridge's read API (used from the next milestone) |
+| `ALTEREGO_DATABASE_PATH` | `./data/alterego.db` | This project's own SQLite file |
+
+"Local" means a loopback address, a private IP, `localhost`, or a host name listed in `ALTEREGO_LOCAL_LLM_HOSTS` (default includes `ollama`, the usual docker-compose service name).
+
+## Privacy and security
+
+* Your transcripts contain other people's speech. Recording-consent laws differ by country; you are responsible for complying with them.
+* With a remote provider, transcript excerpts are sent to that provider. Read their terms. With Ollama or another local server, they are not.
+* No telemetry, no analytics. This project makes no network calls other than to the bridge you configure and the LLM endpoint you configure.
+* The model is treated as an untrusted component: it only returns data that the code validates; it never triggers actions on its own.
+* Voice identification (voiceprints) is deliberately **not** part of this project: it is biometric data, also of third parties.
+
+## Roadmap
+
+- [x] Config, LLM providers, privacy/cost guards
+- [ ] Reading the bridge API (versioned contract, incremental sync)
+- [ ] Tags and daily summaries
+- [ ] Memory (full-text search) and a knowledge graph
+- [ ] Goals, action-item approval queue, suggestions
+- [ ] "Ask" over your own transcripts, with citations
+- [ ] `omi-selfhost-stack`: one docker-compose for bridge + STT + this project (+ Ollama), with an end-to-end test
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under the [MIT License](LICENSE).
