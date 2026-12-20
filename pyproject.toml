@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Optional intelligence layer for omi-selfhost-bridge: LLM enrichment, memory, goals and summaries over your own Omi transcripts."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = { text = "All rights reserved" }
 authors = [{ name = "ziomik" }]
 dependencies = [
     "httpx>=0.27",
